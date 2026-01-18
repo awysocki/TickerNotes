@@ -77,6 +77,13 @@ class GoogleDriveProvider extends CloudProvider {
         if (this.tokenExpiresAt && now >= (this.tokenExpiresAt - 5 * 60 * 1000)) {
             console.log('[OAuth] Token expired or expiring soon, refreshing...');
             await this.refreshAccessToken();
+        } else if (!this.tokenExpiresAt || this.tokenExpiresAt === 0) {
+            // If we don't have an expiration time, try to refresh anyway to be safe
+            console.log('[OAuth] No token expiration time found, attempting refresh to be safe...');
+            await this.refreshAccessToken();
+        } else {
+            const minutesUntilExpiry = Math.floor((this.tokenExpiresAt - now) / (60 * 1000));
+            console.log(`[OAuth] Token valid for ${minutesUntilExpiry} more minutes`);
         }
     }
     
@@ -202,7 +209,12 @@ class GoogleDriveProvider extends CloudProvider {
                 throw new Error(data.error_description || 'Failed to get access token');
             }
             
+            const expiresAt = Date.now() + (data.expires_in * 1000);
+            
             this.accessToken = data.access_token;
+            this.refreshToken = data.refresh_token;
+            this.tokenExpiresAt = expiresAt;
+            
             localStorage.setItem('google_access_token', data.access_token);
             localStorage.setItem('google_refresh_token', data.refresh_token);
             localStorage.removeItem('google_code_verifier');
@@ -216,13 +228,16 @@ class GoogleDriveProvider extends CloudProvider {
                     key: 'google_drive_auth',
                     access_token: data.access_token,
                     refresh_token: data.refresh_token,
-                    expires_at: Date.now() + (data.expires_in * 1000)
+                    expires_at: expiresAt
                 });
                 request.onsuccess = () => resolve();
                 request.onerror = () => reject(request.error);
             });
             
-            // Initialize app data folder
+            console.log('[OAuth] Tokens saved, validating and initializing...');
+            // Validate token first (should be fresh but good practice)
+            await this.ensureValidToken();
+            // Now initialize app data folder
             await this.initializeAppFolder();
             
             return true;
@@ -234,16 +249,14 @@ class GoogleDriveProvider extends CloudProvider {
     
     async initializeAppFolder() {
         try {
-            // Ensure we have a valid token before accessing Drive
-            await this.ensureValidToken();
-            
+            // Note: Caller must ensure token is valid before calling this method
             // Find or create snapshot file
             this.snapshotFileId = await this.findOrCreateFile('tickernotes_snapshot.json');
             this.runlogFileId = await this.findOrCreateFile('tickernotes_runlog.jsonl');
             
-            console.log('Google Drive app folder initialized');
+            console.log('[GoogleDrive] App folder initialized - snapshot:', this.snapshotFileId, 'runlog:', this.runlogFileId);
         } catch (error) {
-            console.error('Failed to initialize app folder:', error);
+            console.error('[GoogleDrive] Failed to initialize app folder:', error);
             throw error;
         }
     }
@@ -291,9 +304,13 @@ class GoogleDriveProvider extends CloudProvider {
     }
     
     isAuthenticated() {
+        // Check for both access token and refresh token
         const token = localStorage.getItem('google_access_token');
-        if (token) {
+        const refreshToken = localStorage.getItem('google_refresh_token');
+        
+        if (token && refreshToken) {
             this.accessToken = token;
+            this.refreshToken = refreshToken;
             return true;
         }
         return false;
@@ -304,6 +321,8 @@ class GoogleDriveProvider extends CloudProvider {
         this.refreshToken = authData.refresh_token;
         this.tokenExpiresAt = authData.expires_at;
         
+        console.log('[OAuth] Setting auth tokens, expires_at:', new Date(authData.expires_at || 0).toLocaleString());
+        
         if (authData.access_token) {
             localStorage.setItem('google_access_token', authData.access_token);
         }
@@ -312,8 +331,9 @@ class GoogleDriveProvider extends CloudProvider {
             localStorage.setItem('google_refresh_token', authData.refresh_token);
         }
         
-        // Initialize file IDs
-        await this.initializeAppFolder();
+        // Note: We don't call initializeAppFolder here anymore
+        // The caller should explicitly call ensureValidToken() which will trigger
+        // initializeAppFolder if needed, after validating/refreshing the token
     }
     
     disconnect() {

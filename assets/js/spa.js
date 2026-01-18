@@ -2738,6 +2738,36 @@ function appData() {
             }
         },
         
+        // Check if stock data is older than 1 day
+        isStockDataStale() {
+            if (!this.stockDataDate) return false;
+            
+            const lastUpdate = new Date(this.stockDataDate);
+            const now = new Date();
+            const daysSinceUpdate = Math.floor((now - lastUpdate) / (1000 * 60 * 60 * 24));
+            
+            return daysSinceUpdate >= 1;
+        },
+        
+        // Get friendly message about stock data age
+        getStockDataAgeMessage() {
+            if (!this.stockDataDate) return '';
+            
+            const lastUpdate = new Date(this.stockDataDate);
+            const now = new Date();
+            const daysSinceUpdate = Math.floor((now - lastUpdate) / (1000 * 60 * 60 * 24));
+            
+            if (daysSinceUpdate === 0) return 'Updated today';
+            if (daysSinceUpdate === 1) return 'Updated yesterday';
+            if (daysSinceUpdate < 7) return `Updated ${daysSinceUpdate} days ago`;
+            if (daysSinceUpdate < 30) {
+                const weeks = Math.floor(daysSinceUpdate / 7);
+                return `Updated ${weeks} ${weeks === 1 ? 'week' : 'weeks'} ago`;
+            }
+            const months = Math.floor(daysSinceUpdate / 30);
+            return `Updated ${months} ${months === 1 ? 'month' : 'months'} ago`;
+        },
+        
         // ========== Cloud Sync Methods ==========
         
         async connectGoogleDrive() {
@@ -3193,8 +3223,6 @@ Do you want to continue?`;
                         request.onerror = () => reject(request.error);
                     });
                     
-                    this.syncConnected = true;
-                    console.log('[Sync] ✓ syncConnected set to TRUE');
                     this.cloudProvider = new GoogleDriveProvider();
                     
                     try {
@@ -3203,12 +3231,26 @@ Do you want to continue?`;
                             refresh_token: localRefresh,
                             expires_at: authData?.expires_at || 0  // Pass expires_at if available
                         });
+                        
+                        // Explicitly validate token and refresh if needed
+                        console.log('[Sync] Validating token freshness...');
+                        await this.cloudProvider.ensureValidToken();
+                        
+                        // Initialize app folder after token is validated
+                        console.log('[Sync] Initializing Google Drive app folder...');
+                        await this.cloudProvider.initializeAppFolder();
+                        
+                        this.syncConnected = true;
+                        console.log('[Sync] ✓ Connection restored and token validated');
                     } catch (authError) {
                         // If re-auth is required, clear connection status
-                        if (authError.message.includes('REAUTH_REQUIRED')) {
-                            console.warn('[Sync] Re-authentication required');
+                        if (authError.message.includes('REAUTH_REQUIRED') || authError.message.includes('invalid_grant')) {
+                            console.warn('[Sync] Re-authentication required - tokens expired or revoked');
                             this.syncConnected = false;
                             this.cloudProvider = null;
+                            
+                            // Show user-friendly message
+                            showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
                             return;
                         }
                         throw authError;
@@ -3255,9 +3297,34 @@ Do you want to continue?`;
                 
                 if (authData && authData.access_token) {
                     console.log('[Sync] Restoring tokens from IndexedDB to localStorage');
-                    this.syncConnected = true;
                     this.cloudProvider = new GoogleDriveProvider();
-                    await this.cloudProvider.setAuth(authData);
+                    
+                    try {
+                        await this.cloudProvider.setAuth(authData);
+                        
+                        // Explicitly validate token and refresh if needed
+                        console.log('[Sync] Validating token freshness...');
+                        await this.cloudProvider.ensureValidToken();
+                        
+                        // Initialize app folder after token is validated
+                        console.log('[Sync] Initializing Google Drive app folder...');
+                        await this.cloudProvider.initializeAppFolder();
+                        
+                        this.syncConnected = true;
+                        console.log('[Sync] ✓ Connection restored and token validated');
+                    } catch (authError) {
+                        // If re-auth is required, clear connection status
+                        if (authError.message.includes('REAUTH_REQUIRED') || authError.message.includes('invalid_grant')) {
+                            console.warn('[Sync] Re-authentication required - tokens expired or revoked');
+                            this.syncConnected = false;
+                            this.cloudProvider = null;
+                            
+                            // Show user-friendly message
+                            showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
+                            return;
+                        }
+                        throw authError;
+                    }
                     
                     // Get last sync time from metadata object (need new transaction after async setAuth)
                     console.log('[Sync] Reading metadata for last sync time...');

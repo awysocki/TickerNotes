@@ -170,7 +170,7 @@
                                 All (<span x-text="securities?.length || 0"></span>)
                             </button>
                         </li>
-                        <li class="nav-item" role="presentation">
+                        <li class="nav-item" role="presentation" x-show="securities?.filter(s => !s.group_id).length > 0">
                             <button 
                                 class="nav-link" 
                                 :class="{ 'active': selectedGroupId === 'no-group' }"
@@ -1330,6 +1330,16 @@
                                     <p class="mb-2">
                                         <strong>Total stocks:</strong> <span x-text="stockDataCount.toLocaleString()"></span>
                                     </p>
+                                    
+                                    <!-- Gentle reminder for stale data -->
+                                    <div x-show="isStockDataStale()" class="alert alert-warning alert-dismissible fade show py-2 mb-3" role="alert">
+                                        <i class="bi bi-info-circle"></i>
+                                        <small>
+                                            <strong x-text="getStockDataAgeMessage()"></strong> - 
+                                            Consider refreshing for the latest market data and new listings.
+                                        </small>
+                                        <button type="button" class="btn-close btn-close-sm" data-bs-dismiss="alert" aria-label="Close"></button>
+                                    </div>
                                 </div>
                                 
                                 <div class="d-flex gap-2 flex-wrap">
