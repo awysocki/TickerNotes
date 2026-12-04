@@ -57,9 +57,28 @@ function appData() {
         
         // Purchase info editing
         editingPurchase: false,
-        purchaseEdit: { date: '', price: '', quantity: '' },
+        purchaseEdit: {
+            type: 'BUY',
+            date: '',
+            time: '',
+            price: '',
+            quantity: '',
+            note: '',
+            splitNumerator: '',
+            splitDenominator: '',
+            splitKeepFractional: true,
+            splitCashInLieuPrice: ''
+        },
         purchaseLoading: false,
         purchaseError: null,
+        holdingsQuantity: 0,
+        holdingsAveragePrice: null,
+        holdingsCostBasis: 0,
+        holdingTermInfo: null,
+        transactionHistory: [],
+        showAllTransactions: false,
+        editingTransactionNoteId: null,
+        transactionNoteDraft: '',
         
         // Modals
         showDeleteModal: false,
@@ -81,6 +100,12 @@ function appData() {
         
         // Sync status message
         syncStatusMessage: null,
+        migrationNotice: null,
+        migrationStatus: {
+            migrated: false,
+            migratedCount: 0,
+            migratedAt: null
+        },
         importJsonError: null,
         importJsonMessage: '',
         importJsonProgress: 0,
@@ -123,6 +148,10 @@ function appData() {
         stockDataImporting: false,
         stockImportProgress: 0,
         stockImportSummary: null,
+        etfApiProvider: 'alphavantage',
+        etfApiKeyAlpha: '',
+        etfApiKeyFmp: '',
+        etfApiSettingsSaved: false,
         
         // App Logs
         appLogs: [],
@@ -141,6 +170,11 @@ function appData() {
         csvImportGroupId: '',
         csvSkipExisting: true,
         csvImportError: null,
+        csvLotSymbolDetected: null,
+        csvLotTargetSecurityId: null,
+        csvLotBatchPreview: [],
+        csvLotMatchGroupId: '',
+        csvLotAmbiguousSymbols: [],
         showImportInfo: false,
         pdfStatementDate: null,
         useStatementDatePrice: false,
@@ -163,9 +197,9 @@ function appData() {
             // Format with specified decimals
             let fixed = num.toFixed(decimals);
             
-            // If 4 decimals requested and last 2 digits are 00, trim to 2 decimals
+            // For 4-decimal values, trim trailing precision when the last two digits are zeros
             if (decimals === 4 && fixed.endsWith('00')) {
-                fixed = num.toFixed(2);
+                fixed = fixed.slice(0, -2);
             }
             
             // Split into integer and decimal parts
@@ -175,6 +209,30 @@ function appData() {
             parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
             
             return '$' + parts.join('.');
+        },
+
+        formatQuantity(value) {
+            const num = parseFloat(value);
+            if (isNaN(num)) return '0';
+
+            const fixed = num.toFixed(4);
+            if (fixed.endsWith('.0000')) {
+                return Math.trunc(num).toLocaleString();
+            }
+
+            const parts = fixed.split('.');
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            return parts.join('.');
+        },
+
+        formatQuantityFixed(value, decimals = 4) {
+            const num = parseFloat(value);
+            if (isNaN(num)) return '0.' + ''.padEnd(decimals, '0');
+
+            const fixed = num.toFixed(decimals);
+            const parts = fixed.split('.');
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            return parts.join('.');
         },
         
         async init() {
@@ -195,6 +253,7 @@ function appData() {
             try {
                 await initDB();
                 await initOperationLog();
+                await this.loadLegacyMigrationStatus();
                 console.log('Database initialized');
             } catch (error) {
                 console.error('Failed to initialize database:', error);
@@ -489,22 +548,46 @@ function appData() {
                     first_purchase_price: security.first_purchase_price,
                     first_quantity: security.first_quantity
                 };
+
+                const position = await this.calculatePositionFromTransactions(security.id);
+                if (position.hasTransactions) {
+                    securityData.first_purchase_date = position.firstBuyDate || securityData.first_purchase_date;
+                    securityData.first_purchase_price = position.averagePrice;
+                    securityData.first_quantity = position.quantity > 0 ? position.quantity : null;
+                }
                 
                 this.currentSecurity = securityData;
                 this.securityActiveStatus = security.is_active;
                 
                 // Set purchase info at root level for Alpine reactivity
-                this.firstPurchaseDate = security.first_purchase_date;
-                this.firstPurchasePrice = security.first_purchase_price;
-                this.firstQuantity = security.first_quantity;
+                this.firstPurchaseDate = securityData.first_purchase_date;
+                this.firstPurchasePrice = securityData.first_purchase_price;
+                this.firstQuantity = securityData.first_quantity;
+                this.holdingsQuantity = position.quantity;
+                this.holdingsAveragePrice = position.averagePrice;
+                this.holdingsCostBasis = position.costBasis;
+                this.transactionHistory = position.transactions;
+                this.showAllTransactions = false;
                 this.currentSecurityGroupId = security.group_id || null;
                 this.currentUserSecurityId = security.id;
+
+                const quantityForTerm = position.hasTransactions
+                    ? position.quantity
+                    : (parseFloat(securityData.first_quantity) || 0);
+                this.holdingTermInfo = this.getHoldingTermInfo(securityData.first_purchase_date, quantityForTerm);
                 
                 // Initialize purchase edit form
                 this.purchaseEdit = {
-                    date: security.first_purchase_date || '',
-                    price: security.first_purchase_price || '',
-                    quantity: security.first_quantity || ''
+                    type: 'BUY',
+                    date: '',
+                    time: '',
+                    price: '',
+                    quantity: '',
+                    note: '',
+                    splitNumerator: '',
+                    splitDenominator: '',
+                    splitKeepFractional: true,
+                    splitCashInLieuPrice: ''
                 };
                 this.editingPurchase = false;
             } catch (error) {
@@ -512,6 +595,131 @@ function appData() {
             } finally {
                 this.securityDetailsLoading = false;
             }
+        },
+
+        buildTransactionTimestamp(dateValue, timeValue) {
+            if (dateValue) {
+                const datePart = dateValue;
+                const timePart = timeValue || '00:00';
+                return new Date(`${datePart}T${timePart}:00`).toISOString();
+            }
+            return new Date().toISOString();
+        },
+
+        getSplitPreview() {
+            const numerator = parseFloat(this.purchaseEdit.splitNumerator);
+            const denominator = parseFloat(this.purchaseEdit.splitDenominator);
+            if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || numerator <= 0 || denominator <= 0) {
+                return null;
+            }
+
+            const currentQty = parseFloat(this.holdingsQuantity) || 0;
+            const splitFactor = numerator / denominator;
+            const rawPostSplitQty = currentQty * splitFactor;
+            const keepFractional = this.purchaseEdit.splitKeepFractional !== false;
+            const roundedPostSplitQty = Math.round(rawPostSplitQty * 100000000) / 100000000;
+            const direction = splitFactor > 1 ? 'forward' : (splitFactor < 1 ? 'reverse' : 'neutral');
+
+            if (keepFractional) {
+                return {
+                    currentQty,
+                    keepFractional,
+                    numerator,
+                    denominator,
+                    splitFactor,
+                    direction,
+                    postSplitQty: roundedPostSplitQty,
+                    fractionalRemainder: 0,
+                    estimatedCashInLieuProceeds: null
+                };
+            }
+
+            const wholeShares = Math.floor(rawPostSplitQty);
+            const fractionalRemainder = Math.round((rawPostSplitQty - wholeShares) * 100000000) / 100000000;
+            const cashInLieuPrice = parseFloat(this.purchaseEdit.splitCashInLieuPrice);
+            const estimatedCashInLieuProceeds = Number.isFinite(cashInLieuPrice) && cashInLieuPrice > 0
+                ? fractionalRemainder * cashInLieuPrice
+                : null;
+
+            return {
+                currentQty,
+                keepFractional,
+                numerator,
+                denominator,
+                splitFactor,
+                direction,
+                postSplitQty: wholeShares,
+                fractionalRemainder,
+                estimatedCashInLieuProceeds
+            };
+        },
+
+        async calculatePositionFromTransactions(securityId) {
+            const transactions = await db.transactions.getByIndex('security_id', securityId) || [];
+            const sorted = transactions.slice().sort((a, b) => {
+                const aTs = a.executed_at || a.created_at || '';
+                const bTs = b.executed_at || b.created_at || '';
+                if (aTs !== bTs) {
+                    return aTs.localeCompare(bTs);
+                }
+                return (a.id || '').localeCompare(b.id || '');
+            });
+
+            let quantity = 0;
+            let costBasis = 0;
+            let firstBuy = null;
+
+            for (const transaction of sorted) {
+                const type = (transaction.type || 'BUY').toUpperCase();
+                if (type === 'BUY') {
+                    const txQty = parseFloat(transaction.quantity) || 0;
+                    const txPrice = parseFloat(transaction.price) || 0;
+                    if (txQty <= 0 || txPrice < 0) {
+                        continue;
+                    }
+                    quantity += txQty;
+                    costBasis += txQty * txPrice;
+                    if (!firstBuy) {
+                        firstBuy = transaction;
+                    }
+                } else if (type === 'SELL') {
+                    const txQty = parseFloat(transaction.quantity) || 0;
+                    if (txQty <= 0) {
+                        continue;
+                    }
+                    if (quantity <= 0) {
+                        continue;
+                    }
+                    const sellQty = Math.min(txQty, quantity);
+                    const avgCost = quantity > 0 ? (costBasis / quantity) : 0;
+                    costBasis -= sellQty * avgCost;
+                    quantity -= sellQty;
+                } else if (type === 'SPLIT') {
+                    const numerator = parseFloat(transaction.split_numerator || transaction.numerator);
+                    const denominator = parseFloat(transaction.split_denominator || transaction.denominator);
+                    if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || numerator <= 0 || denominator <= 0) {
+                        continue;
+                    }
+                    if (quantity > 0) {
+                        quantity = quantity * (numerator / denominator);
+                    }
+                }
+            }
+
+            if (quantity <= 0) {
+                quantity = 0;
+                costBasis = 0;
+            }
+
+            const averagePrice = quantity > 0 ? (costBasis / quantity) : null;
+            return {
+                hasTransactions: sorted.length > 0,
+                quantity,
+                costBasis,
+                averagePrice,
+                firstBuyDate: firstBuy ? (firstBuy.executed_at || firstBuy.created_at) : null,
+                transactions: sorted.slice().reverse()
+            };
         },
         
         async viewNotes(security) {
@@ -524,9 +732,76 @@ function appData() {
                 if (viewModeSetting && viewModeSetting.value) {
                     this.viewMode = viewModeSetting.value;
                 }
+
+                const etfApiProviderSetting = await db.settings.get('etf_api_provider');
+                if (etfApiProviderSetting && etfApiProviderSetting.value) {
+                    this.etfApiProvider = etfApiProviderSetting.value;
+                }
+
+                const etfApiKeyAlphaSetting = await db.settings.get('etf_api_key_alpha');
+                if (etfApiKeyAlphaSetting && etfApiKeyAlphaSetting.value) {
+                    this.etfApiKeyAlpha = etfApiKeyAlphaSetting.value;
+                }
+
+                const etfApiKeyFmpSetting = await db.settings.get('etf_api_key_fmp');
+                if (etfApiKeyFmpSetting && etfApiKeyFmpSetting.value) {
+                    this.etfApiKeyFmp = etfApiKeyFmpSetting.value;
+                }
+
+                const legacyEtfApiKeySetting = await db.settings.get('etf_api_key');
+                if (legacyEtfApiKeySetting && legacyEtfApiKeySetting.value && !this.etfApiKeyAlpha && !this.etfApiKeyFmp) {
+                    const legacyKey = legacyEtfApiKeySetting.value;
+                    if ((this.etfApiProvider || 'alphavantage') === 'fmp') {
+                        this.etfApiKeyFmp = legacyKey;
+                        if (typeof Operations !== 'undefined' && typeof Operations.updateSetting === 'function') {
+                            await Operations.updateSetting('etf_api_key_fmp', legacyKey);
+                        } else {
+                            await db.settings.put({ key: 'etf_api_key_fmp', value: legacyKey });
+                        }
+                    } else {
+                        this.etfApiKeyAlpha = legacyKey;
+                        if (typeof Operations !== 'undefined' && typeof Operations.updateSetting === 'function') {
+                            await Operations.updateSetting('etf_api_key_alpha', legacyKey);
+                        } else {
+                            await db.settings.put({ key: 'etf_api_key_alpha', value: legacyKey });
+                        }
+                    }
+                }
             } catch (error) {
                 console.error('Failed to load user settings:', error);
             }
+        },
+
+        async saveEtfApiSettings() {
+            try {
+                const provider = this.etfApiProvider || 'alphavantage';
+                const apiKeyAlpha = (this.etfApiKeyAlpha || '').trim();
+                const apiKeyFmp = (this.etfApiKeyFmp || '').trim();
+                await Operations.updateSetting('etf_api_provider', provider);
+                await Operations.updateSetting('etf_api_key_alpha', apiKeyAlpha);
+                await Operations.updateSetting('etf_api_key_fmp', apiKeyFmp);
+                this.etfApiProvider = provider;
+                this.etfApiKeyAlpha = apiKeyAlpha;
+                this.etfApiKeyFmp = apiKeyFmp;
+                this.etfApiSettingsSaved = true;
+                setTimeout(() => {
+                    this.etfApiSettingsSaved = false;
+                }, 2500);
+                await appLog('info', 'ETF API settings saved', { provider: this.etfApiProvider || 'alphavantage' });
+            } catch (error) {
+                console.error('Failed to save ETF API settings:', error);
+                alert('Failed to save ETF API settings: ' + error.message);
+            }
+        },
+
+        async clearEtfApiSettings() {
+            const provider = this.etfApiProvider || 'alphavantage';
+            if (provider === 'fmp') {
+                this.etfApiKeyFmp = '';
+            } else {
+                this.etfApiKeyAlpha = '';
+            }
+            await this.saveEtfApiSettings();
         },
         
         // --- Groups Management ---
@@ -639,16 +914,39 @@ function appData() {
             }
         },
         
+        async promptRenameGroup(group) {
+            if (!group) return;
+
+            const newName = prompt('Enter a new group name:', group.name || '');
+            if (newName === null) {
+                return;
+            }
+
+            await this.renameGroup(group.id, newName);
+        },
+
         async renameGroup(groupId, newName) {
             try {
                 const group = this.groups.find(g => g.id === groupId);
                 if (group) {
-                    group.name = newName;
-                    group.updated_at = new Date().toISOString();
-                    await db.groups.put(group);
-                    await recordOperation('update_group', { id: groupId, name: newName }, this);
-                    await new Promise(resolve => setTimeout(resolve, 50));
+                    const normalizedName = String(newName || '').trim();
+                    if (!normalizedName) {
+                        alert('Group name cannot be blank.');
+                        return;
+                    }
+
+                    const duplicateGroup = this.groups.find(g => g.id !== groupId && g.name.trim().toLowerCase() === normalizedName.toLowerCase());
+                    if (duplicateGroup) {
+                        alert(`A group named "${normalizedName}" already exists. Please choose a different name.`);
+                        return;
+                    }
+
+                    await Operations.updateGroup(groupId, normalizedName);
+                    await this.loadGroups();
                     await this.updatePendingOperations();
+                    this.syncStatusMessage = this.syncConnected
+                        ? `Queued group rename for sync: ${normalizedName}`
+                        : `Group rename saved locally: ${normalizedName}`;
                 }
             } catch (error) {
                 console.error('Failed to rename group:', error);
@@ -684,12 +982,147 @@ function appData() {
             }
             return this.manageSecurities.filter(s => s.group_id === this.selectedManageGroupId);
         },
+
+        get displayedTransactionHistory() {
+            if (this.showAllTransactions) {
+                return this.transactionHistory || [];
+            }
+            return (this.transactionHistory || []).slice(0, 8);
+        },
+
+        getHoldingTermInfo(acquiredAt, quantity) {
+            if (!acquiredAt) {
+                return null;
+            }
+
+            const qty = parseFloat(quantity) || 0;
+            if (qty <= 0) {
+                return null;
+            }
+
+            const acquiredDate = new Date(acquiredAt);
+            if (Number.isNaN(acquiredDate.getTime())) {
+                return null;
+            }
+
+            // Long-term begins once holding period is more than one year.
+            const longTermDate = new Date(acquiredDate);
+            longTermDate.setFullYear(longTermDate.getFullYear() + 1);
+            longTermDate.setDate(longTermDate.getDate() + 1);
+
+            const now = new Date();
+            const isLongTerm = now >= longTermDate;
+
+            return {
+                isLongTerm,
+                label: isLongTerm ? 'Long-Term' : 'Short-Term',
+                longTermDateDisplay: longTermDate.toLocaleDateString()
+            };
+        },
+
+        getLotTermBadge(tx) {
+            if ((tx.type || 'BUY').toUpperCase() !== 'BUY') return null;
+            const acquiredAt = tx.executed_at || tx.created_at;
+            if (!acquiredAt) return null;
+            const acquiredDate = new Date(acquiredAt);
+            if (Number.isNaN(acquiredDate.getTime())) return null;
+            const longTermDate = new Date(acquiredDate);
+            longTermDate.setFullYear(longTermDate.getFullYear() + 1);
+            longTermDate.setDate(longTermDate.getDate() + 1);
+            const isLongTerm = new Date() >= longTermDate;
+            return {
+                isLongTerm,
+                label: isLongTerm ? 'LT' : 'ST',
+                title: (isLongTerm ? 'Long-Term' : 'Short-Term') + ' — long-term on ' + longTermDate.toLocaleDateString()
+            };
+        },
+
+        async loadLegacyMigrationStatus() {
+            try {
+                const migrationState = await db.settings.get('legacy_purchase_migration_v1');
+                this.migrationStatus = {
+                    migrated: !!(migrationState && migrationState.value === true),
+                    migratedCount: migrationState?.migrated_count || 0,
+                    migratedAt: migrationState?.migrated_at || null
+                };
+            } catch (error) {
+                console.error('[Migration] Failed to read migration status:', error);
+            }
+        },
+
+        async migrateLegacyPurchasesToTransactions() {
+            try {
+                const migrationState = await db.settings.get('legacy_purchase_migration_v1');
+                if (migrationState && migrationState.value === true) {
+                    this.migrationStatus = {
+                        migrated: true,
+                        migratedCount: migrationState.migrated_count || 0,
+                        migratedAt: migrationState.migrated_at || null
+                    };
+                    return 0;
+                }
+
+                const securities = await db.securities.getAll() || [];
+                let migratedCount = 0;
+
+                for (const security of securities) {
+                    const qty = parseFloat(security.first_quantity);
+                    const price = parseFloat(security.first_purchase_price);
+                    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+                        continue;
+                    }
+
+                    const existingTransactions = await db.transactions.getByIndex('security_id', security.id);
+                    if (existingTransactions && existingTransactions.length > 0) {
+                        continue;
+                    }
+
+                    const openingBuy = {
+                        id: `tx-legacy-${security.id}`,
+                        security_id: security.id,
+                        type: 'BUY',
+                        quantity: qty,
+                        price: price,
+                        executed_at: security.first_purchase_date || security.created_at || new Date().toISOString(),
+                        created_at: new Date().toISOString(),
+                        note: 'Opening transaction created from legacy purchase fields',
+                        legacy_migrated: true
+                    };
+
+                    await db.transactions.put(openingBuy);
+                    await recordOperation('add_transaction', openingBuy);
+                    migratedCount++;
+                }
+
+                await db.settings.put({
+                    key: 'legacy_purchase_migration_v1',
+                    value: true,
+                    migrated_count: migratedCount,
+                    migrated_at: new Date().toISOString()
+                });
+
+                await this.loadLegacyMigrationStatus();
+
+                if (migratedCount > 0) {
+                    console.log(`[Migration] Migrated ${migratedCount} legacy purchases into opening BUY transactions`);
+                    await appLog('info', 'Legacy purchase migration complete', { migrated_count: migratedCount });
+                    await this.updatePendingOperations();
+                    this.migrationNotice = `Migration complete: Converted ${migratedCount} legacy purchase record${migratedCount === 1 ? '' : 's'} to opening BUY transactions.`;
+                }
+
+                return migratedCount;
+            } catch (error) {
+                console.error('[Migration] Failed to migrate legacy purchases:', error);
+                return 0;
+            }
+        },
         
         async loadSecurities() {
             this.loading = true;
             this.error = null;
             
             try {
+                await this.migrateLegacyPurchasesToTransactions();
                 let allSecurities = await db.securities.getAll() || [];
                 
                 // Check for orphaned notes and log them
@@ -720,6 +1153,13 @@ function appData() {
                     } else {
                         security.last_note = null;
                         security.last_note_updated = null;
+                    }
+
+                    const position = await this.calculatePositionFromTransactions(security.id);
+                    if (position.hasTransactions) {
+                        security.first_purchase_date = position.firstBuyDate || security.first_purchase_date;
+                        security.first_purchase_price = position.averagePrice;
+                        security.first_quantity = position.quantity > 0 ? position.quantity : null;
                     }
                 }
                 
@@ -913,6 +1353,21 @@ function appData() {
                 
                 await db.securities.put(newSecurity);
                 await recordOperation('add_security', newSecurity, this);
+
+                // If initial purchase data is provided, add an initial BUY transaction.
+                if (this.newSecurity.purchase_price && this.newSecurity.quantity) {
+                    const initialTransaction = {
+                        id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                        security_id: newSecurity.id,
+                        type: 'BUY',
+                        quantity: parseFloat(this.newSecurity.quantity),
+                        price: parseFloat(this.newSecurity.purchase_price),
+                        executed_at: this.buildTransactionTimestamp(this.newSecurity.purchase_date, ''),
+                        created_at: new Date().toISOString()
+                    };
+                    await db.transactions.put(initialTransaction);
+                    await recordOperation('add_transaction', initialTransaction, this);
+                }
                 
                 // If there's an initial note, add it
                 if (this.newSecurity.note && this.newSecurity.note.trim()) {
@@ -1085,21 +1540,107 @@ function appData() {
             try {
                 const security = await db.securities.get(this.currentSecurityId);
                 if (security) {
-                    security.first_purchase_date = this.purchaseEdit.date || null;
-                    security.first_purchase_price = this.purchaseEdit.price || null;
-                    security.first_quantity = this.purchaseEdit.quantity || null;
-                    security.updated_at = new Date().toISOString();
-                    
-                    await db.securities.put(security);
-                    await recordOperation('update_purchase', {
-                        id: security.id,
-                        first_purchase_date: security.first_purchase_date,
-                        first_purchase_price: security.first_purchase_price,
-                        first_quantity: security.first_quantity
-                    }, this);
+                    const txType = (this.purchaseEdit.type || 'BUY').toUpperCase();
+                    const txNote = this.purchaseEdit.note ? this.purchaseEdit.note.trim() : '';
+                    let transaction;
+
+                    if (txType === 'SPLIT') {
+                        const numerator = parseFloat(this.purchaseEdit.splitNumerator);
+                        const denominator = parseFloat(this.purchaseEdit.splitDenominator);
+                        if (!Number.isFinite(numerator) || numerator <= 0) {
+                            throw new Error('Split numerator must be greater than 0');
+                        }
+                        if (!Number.isFinite(denominator) || denominator <= 0) {
+                            throw new Error('Split denominator must be greater than 0');
+                        }
+
+                        const keepFractional = this.purchaseEdit.splitKeepFractional !== false;
+                        const preSplitQty = parseFloat(this.holdingsQuantity) || 0;
+                        const splitFactor = numerator / denominator;
+                        const postSplitRawQty = preSplitQty * splitFactor;
+                        let fractionalRemainder = 0;
+                        let cashInLieuPrice = null;
+
+                        if (!keepFractional && preSplitQty > 0) {
+                            const roundedDownQty = Math.floor(postSplitRawQty);
+                            fractionalRemainder = postSplitRawQty - roundedDownQty;
+                            if (fractionalRemainder > 0) {
+                                cashInLieuPrice = parseFloat(this.purchaseEdit.splitCashInLieuPrice);
+                                if (!Number.isFinite(cashInLieuPrice) || cashInLieuPrice <= 0) {
+                                    throw new Error('Cash-in-lieu price must be greater than 0 when fractional shares are not kept');
+                                }
+                            }
+                        }
+
+                        transaction = {
+                            id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                            security_id: security.id,
+                            type: txType,
+                            split_numerator: numerator,
+                            split_denominator: denominator,
+                            split_keep_fractional: keepFractional,
+                            split_cash_in_lieu_price: cashInLieuPrice,
+                            quantity: null,
+                            price: null,
+                            note: txNote || null,
+                            executed_at: this.buildTransactionTimestamp(this.purchaseEdit.date, this.purchaseEdit.time),
+                            created_at: new Date().toISOString()
+                        };
+
+                        await db.transactions.put(transaction);
+                        await recordOperation('add_transaction', transaction, this);
+
+                        if (!keepFractional && fractionalRemainder > 0 && cashInLieuPrice) {
+                            const cashInLieuSell = {
+                                id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                                security_id: security.id,
+                                type: 'SELL',
+                                quantity: fractionalRemainder,
+                                price: cashInLieuPrice,
+                                executed_at: transaction.executed_at,
+                                created_at: new Date().toISOString(),
+                                note: 'Auto-generated sell for split cash-in-lieu',
+                                auto_generated: true,
+                                source: 'split_cash_in_lieu',
+                                source_split_id: transaction.id
+                            };
+                            await db.transactions.put(cashInLieuSell);
+                            await recordOperation('add_transaction', cashInLieuSell, this);
+                        }
+                    } else {
+                        const txQty = parseFloat(this.purchaseEdit.quantity);
+                        const txPrice = parseFloat(this.purchaseEdit.price);
+
+                        if (!Number.isFinite(txQty) || txQty <= 0) {
+                            throw new Error('Quantity must be greater than 0');
+                        }
+
+                        if (!Number.isFinite(txPrice) || txPrice <= 0) {
+                            throw new Error('Price must be greater than 0');
+                        }
+
+                        if (txType === 'SELL' && txQty > (this.holdingsQuantity || 0)) {
+                            throw new Error(`Cannot sell ${txQty}. Current holdings are ${this.holdingsQuantity || 0}.`);
+                        }
+
+                        transaction = {
+                            id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                            security_id: security.id,
+                            type: txType,
+                            quantity: txQty,
+                            price: txPrice,
+                            note: txNote || null,
+                            executed_at: this.buildTransactionTimestamp(this.purchaseEdit.date, this.purchaseEdit.time),
+                            created_at: new Date().toISOString()
+                        };
+
+                        await db.transactions.put(transaction);
+                        await recordOperation('add_transaction', transaction, this);
+                    }
                     
                     // Reload security details to get updated values
                     await this.loadSecurityDetails();
+                    await this.loadSecurities();
                     this.editingPurchase = false;
                     
                     // Wait a tick for IndexedDB transaction to commit
@@ -1110,6 +1651,72 @@ function appData() {
                 this.purchaseError = error.message;
             } finally {
                 this.purchaseLoading = false;
+            }
+        },
+
+        async deleteTransaction(transactionId) {
+            if (!transactionId) {
+                return;
+            }
+
+            if (!confirm('Delete this transaction? This will recalculate holdings and cannot be undone.')) {
+                return;
+            }
+
+            try {
+                await db.transactions.delete(transactionId);
+                await recordOperation('delete_transaction', { id: transactionId }, this);
+
+                await this.loadSecurityDetails();
+                await this.loadSecurities();
+                await new Promise(resolve => setTimeout(resolve, 50));
+                await this.updatePendingOperations();
+            } catch (error) {
+                alert('Failed to delete transaction: ' + error.message);
+            }
+        },
+
+        startEditTransactionNote(transaction) {
+            this.editingTransactionNoteId = transaction.id;
+            this.transactionNoteDraft = transaction.note || '';
+        },
+
+        cancelEditTransactionNote() {
+            this.editingTransactionNoteId = null;
+            this.transactionNoteDraft = '';
+        },
+
+        async saveTransactionNote(transactionId) {
+            if (!transactionId) {
+                return;
+            }
+
+            try {
+                const transaction = await db.transactions.get(transactionId);
+                if (!transaction) {
+                    throw new Error('Transaction not found');
+                }
+
+                const trimmedNote = (this.transactionNoteDraft || '').trim();
+                transaction.note = trimmedNote || null;
+                transaction.updated_at = new Date().toISOString();
+
+                await db.transactions.put(transaction);
+                await recordOperation('update_transaction', {
+                    id: transaction.id,
+                    data: {
+                        note: transaction.note,
+                        updated_at: transaction.updated_at
+                    }
+                }, this);
+
+                this.cancelEditTransactionNote();
+                await this.loadSecurityDetails();
+                await this.loadSecurities();
+                await new Promise(resolve => setTimeout(resolve, 50));
+                await this.updatePendingOperations();
+            } catch (error) {
+                alert('Failed to update transaction note: ' + error.message);
             }
         },
         
@@ -1230,6 +1837,12 @@ function appData() {
                 const notes = await db.notes.getByIndex('security_id', this.currentSecurityId);
                 for (const note of notes) {
                     await db.notes.delete(note.id);
+                }
+
+                // Delete all associated transactions
+                const transactions = await db.transactions.getByIndex('security_id', this.currentSecurityId);
+                for (const transaction of transactions) {
+                    await db.transactions.delete(transaction.id);
                 }
                 
                 // Check for empty groups and delete them
@@ -1854,22 +2467,191 @@ function appData() {
         },
         
         // CSV Import Functions
+        async onImportFormatChange() {
+            this.csvImportError = null;
+            this.csvImportPreview = [];
+            this.importJsonPreview = null;
+            this.csvLotSymbolDetected = null;
+            this.csvLotTargetSecurityId = null;
+            this.csvLotBatchPreview = [];
+
+            const fileInput = document.getElementById('importFileInput');
+            const files = fileInput?.files;
+            if (!files || files.length === 0) {
+                return;
+            }
+
+            const syntheticEvent = { target: { files: Array.from(files) } };
+            if (this.csvBrokerFormat === 'tickernotes') {
+                await this.handleJsonFileSelect(syntheticEvent);
+            } else if (this.csvBrokerFormat === 'robinhood') {
+                await this.handlePdfFileSelect(syntheticEvent);
+            } else {
+                await this.handleCsvFileSelect(syntheticEvent);
+            }
+        },
+
+        resolveLotTargetSecurityId(symbol, allSecurities, groupFilterId = null) {
+            const normalizedSymbol = (symbol || '').toUpperCase();
+            let candidates = allSecurities.filter(s => (s.symbol || '').toUpperCase() === normalizedSymbol);
+
+            if (groupFilterId && groupFilterId !== '') {
+                if (groupFilterId === 'no-group') {
+                    candidates = candidates.filter(s => !s.group_id);
+                } else {
+                    candidates = candidates.filter(s => s.group_id === groupFilterId);
+                }
+            }
+
+            if (candidates.length === 1) {
+                return { targetId: candidates[0].id, targetSecurity: candidates[0], error: null };
+            }
+
+            if (candidates.length === 0) {
+                return { targetId: null, error: `No matching security found for ${normalizedSymbol}.` };
+            }
+
+            return {
+                targetId: null,
+                targetSecurity: null,
+                error: `Multiple ${normalizedSymbol} securities found. Select the correct account/group filter for lot import.`
+            };
+        },
+
+        setAllLotMatchGroup(groupId) {
+            if (!this.csvLotBatchPreview || this.csvLotBatchPreview.length === 0 || groupId === '') return;
+            for (const entry of this.csvLotBatchPreview) {
+                if (!entry.duplicateSymbolInBatch) {
+                    entry.matchGroupId = groupId;
+                }
+            }
+            this.rematchLotBatchTargets();
+        },
+
+        async rematchLotBatchTargets(existingSecurities = null) {
+            if (!this.csvLotBatchPreview || this.csvLotBatchPreview.length === 0) {
+                return;
+            }
+
+            const securities = existingSecurities || await db.securities.getAll();
+            let failedMatches = 0;
+
+            for (const entry of this.csvLotBatchPreview) {
+                if (entry.duplicateSymbolInBatch) {
+                    entry.targetSecurityId = null;
+                    entry.targetSecurityName = '';
+                    entry.matchError = `Multiple lot files found for ${entry.symbol}. Keep one file per symbol per import run.`;
+                    failedMatches++;
+                    continue;
+                }
+
+                const entryFilter = entry.matchGroupId || '__GLOBAL__';
+                const effectiveGroupId = entryFilter === '__GLOBAL__' ? this.csvLotMatchGroupId : entryFilter;
+                const match = this.resolveLotTargetSecurityId(entry.symbol, securities, effectiveGroupId);
+
+                entry.targetSecurityId = match.targetId;
+                entry.targetSecurityName = match.targetSecurity
+                    ? `${match.targetSecurity.symbol} - ${match.targetSecurity.name}`
+                    : '';
+                entry.matchError = match.error || null;
+
+                if (!entry.targetSecurityId) {
+                    failedMatches++;
+                }
+            }
+
+            this.csvLotBatchPreview = this.csvLotBatchPreview.slice();
+            this.csvLotSymbolDetected = this.csvLotBatchPreview.length === 1 ? this.csvLotBatchPreview[0].symbol : null;
+            this.csvLotTargetSecurityId = this.csvLotBatchPreview.length === 1 ? this.csvLotBatchPreview[0].targetSecurityId : null;
+
+            // Detect symbols that exist in 2+ groups in the user's securities list
+            const batchSymbols = [...new Set(this.csvLotBatchPreview.map(e => e.symbol))];
+            this.csvLotAmbiguousSymbols = batchSymbols
+                .map(sym => {
+                    const matches = securities.filter(s => (s.symbol || '').toUpperCase() === sym);
+                    if (matches.length < 2) return null;
+                    const groupNames = matches.map(s => {
+                        if (!s.group_id) return 'No Group';
+                        const g = this.groups.find(g => g.id === s.group_id);
+                        return g ? g.name : s.group_id;
+                    });
+                    return { symbol: sym, groups: groupNames };
+                })
+                .filter(Boolean);
+
+            if (failedMatches > 0) {
+                this.csvImportError = `${failedMatches} file(s) need attention before import. Check match status below.`;
+            } else {
+                this.csvImportError = null;
+            }
+        },
+
         async handleCsvFileSelect(event) {
-            const file = event.target.files[0];
-            if (!file) return;
+            const files = Array.from(event.target.files || []);
+            if (files.length === 0) return;
             
             this.csvImportError = null;
             this.csvImportPreview = [];
+            this.csvLotSymbolDetected = null;
+            this.csvLotTargetSecurityId = null;
+            this.csvLotBatchPreview = [];
             
             try {
+                if (this.csvBrokerFormat === 'schwab-lots') {
+                    const existingSecurities = await db.securities.getAll();
+                    const batch = [];
+                    const symbolCount = {};
+
+                    for (const file of files) {
+                        const text = await file.text();
+                        const lots = this.parseSchwabLotDetailsCsv(text);
+                        if (lots.length === 0) {
+                            continue;
+                        }
+
+                        const symbol = (lots[0].symbol || '').toUpperCase();
+                        symbolCount[symbol] = (symbolCount[symbol] || 0) + 1;
+                        batch.push({
+                            fileName: file.name,
+                            symbol,
+                            lots,
+                            lotCount: lots.length,
+                            matchGroupId: '__GLOBAL__',
+                            targetSecurityId: null,
+                            targetSecurityName: '',
+                            matchError: null,
+                            duplicateSymbolInBatch: false
+                        });
+                    }
+
+                    for (const entry of batch) {
+                        if ((symbolCount[entry.symbol] || 0) > 1) {
+                            entry.duplicateSymbolInBatch = true;
+                            entry.matchError = `Multiple lot files found for ${entry.symbol}. Keep one file per symbol per import run.`;
+                            entry.targetSecurityId = null;
+                        }
+                    }
+
+                    if (batch.length === 0) {
+                        this.csvImportError = 'No lot rows found in selected files.';
+                        return;
+                    }
+
+                    this.csvLotBatchPreview = batch;
+                    this.csvImportPreview = batch.flatMap(entry => entry.lots);
+                    await this.rematchLotBatchTargets(existingSecurities);
+                    return;
+                }
+
+                const file = files[0];
                 const text = await file.text();
                 const securities = this.parseCsvByBroker(text, this.csvBrokerFormat);
-                
+
                 if (securities.length === 0) {
                     this.csvImportError = 'No securities found in the CSV file. Please check the format.';
                     return;
                 }
-                
+
                 this.csvImportPreview = securities;
             } catch (error) {
                 console.error('CSV parse error:', error);
@@ -2048,11 +2830,106 @@ function appData() {
             switch (format) {
                 case 'schwab':
                     return this.parseSchwabCsv(csvText);
+                case 'schwab-lots':
+                    return this.parseSchwabLotDetailsCsv(csvText);
                 case 'generic':
                     return this.parseGenericCsv(csvText);
                 default:
                     throw new Error('Unsupported broker format');
             }
+        },
+
+        parseUsDateToIso(dateStr) {
+            if (!dateStr) {
+                return new Date().toISOString();
+            }
+
+            const match = String(dateStr).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (!match) {
+                const parsed = new Date(dateStr);
+                return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+            }
+
+            const month = parseInt(match[1], 10);
+            const day = parseInt(match[2], 10);
+            const year = parseInt(match[3], 10);
+            return new Date(Date.UTC(year, month - 1, day, 0, 0, 0)).toISOString();
+        },
+
+        parseSchwabLotDetailsCsv(csvText) {
+            const lines = csvText.split('\n').map(line => line.trim()).filter(Boolean);
+            if (lines.length === 0) {
+                throw new Error('CSV file is empty');
+            }
+
+            let detectedSymbol = null;
+            const firstLineFields = this.parseCSVLine(lines[0]);
+            const firstCell = firstLineFields[0] || '';
+            const symbolMatch = firstCell.match(/^\s*([A-Z.\-]+)\s+Lot Details/i);
+            if (symbolMatch) {
+                detectedSymbol = symbolMatch[1].toUpperCase();
+            }
+
+            let headerIndex = -1;
+            for (let i = 0; i < lines.length; i++) {
+                if (lines[i].includes('Open Date') && lines[i].includes('Quantity') && lines[i].includes('Cost/Share')) {
+                    headerIndex = i;
+                    break;
+                }
+            }
+
+            if (headerIndex === -1) {
+                throw new Error('Could not find Schwab lot header row (Open Date, Quantity, Cost/Share)');
+            }
+
+            const headerFields = this.parseCSVLine(lines[headerIndex]).map(field => field.trim().toLowerCase());
+            const openDateIndex = headerFields.indexOf('open date');
+            const quantityIndex = headerFields.indexOf('quantity');
+            const costShareIndex = headerFields.indexOf('cost/share');
+
+            if (openDateIndex === -1 || quantityIndex === -1 || costShareIndex === -1) {
+                throw new Error('Could not map required Schwab lot columns (Open Date, Quantity, Cost/Share)');
+            }
+
+            const lots = [];
+            for (let i = headerIndex + 1; i < lines.length; i++) {
+                const fields = this.parseCSVLine(lines[i]);
+                if (fields.length <= Math.max(openDateIndex, quantityIndex, costShareIndex)) {
+                    continue;
+                }
+
+                const openDate = (fields[openDateIndex] || '').trim();
+                const firstCol = openDate.toLowerCase();
+                if (!openDate || firstCol === 'total') {
+                    continue;
+                }
+
+                const quantity = parseFloat((fields[quantityIndex] || '').replace(/,/g, ''));
+                const costShare = parseFloat((fields[costShareIndex] || '').replace(/[$,]/g, ''));
+                if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(costShare) || costShare <= 0) {
+                    continue;
+                }
+
+                lots.push({
+                    symbol: detectedSymbol || 'UNKNOWN',
+                    name: detectedSymbol ? `${detectedSymbol} lot` : 'Lot detail',
+                    quantity,
+                    purchase_price: costShare,
+                    purchase_date: openDate,
+                    lot_open_date: openDate,
+                    is_lot_detail: true
+                });
+            }
+
+            if (lots.length === 0) {
+                throw new Error('No lot rows found in file');
+            }
+
+            if (!detectedSymbol || detectedSymbol === 'UNKNOWN') {
+                throw new Error('Could not detect symbol from Schwab lot file title row');
+            }
+
+            return lots;
         },
         
         parseSchwabCsv(csvText) {
@@ -2176,6 +3053,11 @@ function appData() {
         
         async startCsvImport() {
             if (this.csvImportPreview.length === 0) return;
+
+            if (this.csvBrokerFormat === 'schwab-lots') {
+                await this.startSchwabLotImport();
+                return;
+            }
             
             this.csvImporting = true;
             this.csvImportProgress = 0;
@@ -2268,6 +3150,103 @@ function appData() {
                 this.csvImporting = false;
             }
         },
+
+        async startSchwabLotImport() {
+            if ((this.csvLotBatchPreview || []).length === 0) {
+                return;
+            }
+
+            this.csvImporting = true;
+            this.csvImportProgress = 0;
+            this.csvImportMessage = 'Preparing lot import...';
+            this.csvImportError = null;
+
+            try {
+                const batch = this.csvLotBatchPreview.slice();
+                const importable = batch.filter(entry => entry.targetSecurityId);
+                const blocked = batch.filter(entry => !entry.targetSecurityId);
+
+                if (importable.length === 0) {
+                    throw new Error('No valid lot files to import. Resolve match errors first.');
+                }
+
+                const proceed = confirm(
+                    `Import ${importable.length} security lot file(s)?\n\n` +
+                    'Each matched symbol will REPLACE its current transaction history with imported lots.' +
+                    (blocked.length > 0 ? `\n\n${blocked.length} file(s) are blocked and will be skipped.` : '')
+                );
+                if (!proceed) {
+                    this.csvImporting = false;
+                    this.csvImportMessage = '';
+                    return;
+                }
+
+                let completedFiles = 0;
+                let importedLots = 0;
+
+                for (let fileIndex = 0; fileIndex < importable.length; fileIndex++) {
+                    const entry = importable[fileIndex];
+                    const targetSecurityId = entry.targetSecurityId;
+                    const symbol = entry.symbol;
+
+                    this.csvImportMessage = `Processing ${symbol} (${fileIndex + 1}/${importable.length})...`;
+
+                    // Step 1: Delete existing transaction ledger for this security.
+                    const existingTransactions = await db.transactions.getByIndex('security_id', targetSecurityId) || [];
+                    for (const tx of existingTransactions) {
+                        await db.transactions.delete(tx.id);
+                        await recordOperation('delete_transaction', { id: tx.id }, this);
+                    }
+
+                    // Step 2: Insert imported lot BUY transactions.
+                    const sortedLots = entry.lots.slice().sort((a, b) => {
+                        const aIso = this.parseUsDateToIso(a.purchase_date || a.lot_open_date);
+                        const bIso = this.parseUsDateToIso(b.purchase_date || b.lot_open_date);
+                        return aIso.localeCompare(bIso);
+                    });
+
+                    for (const lot of sortedLots) {
+                        const transaction = {
+                            id: `tx-lot-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+                            security_id: targetSecurityId,
+                            type: 'BUY',
+                            quantity: parseFloat(lot.quantity),
+                            price: parseFloat(lot.purchase_price),
+                            executed_at: this.parseUsDateToIso(lot.purchase_date || lot.lot_open_date),
+                            created_at: new Date().toISOString(),
+                            note: `Imported Schwab lot opened ${lot.lot_open_date || lot.purchase_date || ''}`.trim(),
+                            imported_from: 'schwab_lot_details'
+                        };
+
+                        await db.transactions.put(transaction);
+                        await recordOperation('add_transaction', transaction, this);
+                        importedLots++;
+                    }
+
+                    completedFiles++;
+                    this.csvImportProgress = Math.floor((completedFiles / importable.length) * 100);
+                }
+
+                this.csvImportProgress = 100;
+                this.csvImportMessage = `Complete! Imported ${importedLots} lot(s) across ${completedFiles} security file(s).`;
+
+                await this.loadSecurities();
+                if (this.currentSecurityId && this.currentUserSecurityId) {
+                    await this.loadSecurityDetails();
+                }
+                await this.updatePendingOperations();
+
+                setTimeout(() => {
+                    alert(`Lot import complete. Imported ${importedLots} lot(s) across ${completedFiles} security file(s).${blocked.length > 0 ? ` ${blocked.length} file(s) were skipped.` : ''}`);
+                    this.clearCsvImport();
+                    this.csvImporting = false;
+                }, 600);
+            } catch (error) {
+                console.error('Schwab lot import failed:', error);
+                this.csvImportError = `Lot import failed: ${error.message}`;
+                this.csvImporting = false;
+            }
+        },
         
         clearCsvImport() {
             this.csvImportPreview = [];
@@ -2275,6 +3254,11 @@ function appData() {
             this.csvImportProgress = 0;
             this.csvImportMessage = '';
             this.csvImportGroupId = '';
+            this.csvLotSymbolDetected = null;
+            this.csvLotTargetSecurityId = null;
+            this.csvLotBatchPreview = [];
+            this.csvLotMatchGroupId = '';
+            this.csvLotAmbiguousSymbols = [];
             this.pdfStatementDate = null;
             this.useStatementDatePrice = false;
             // Clear file input
@@ -2623,6 +3607,319 @@ function appData() {
             }
         },
         
+        async importEtfTickers() {
+            if (this.stockDataImporting) return;
+
+            this.stockDataImporting = true;
+            this.stockImportProgress = 0;
+            this.stockImportMessage = 'Downloading ETF data...';
+            this.stockImportSummary = null;
+
+            try {
+                const now = new Date().toISOString();
+                let sourceName = 'NASDAQ ETF Screener';
+                let sourceDate = now;
+                let etfs = [];
+
+                const provider = (this.etfApiProvider || 'alphavantage').toLowerCase();
+                const configuredApiKey = (provider === 'fmp')
+                    ? (this.etfApiKeyFmp || '').trim()
+                    : (this.etfApiKeyAlpha || '').trim();
+
+                if (configuredApiKey && provider === 'alphavantage') {
+                    try {
+                        this.stockImportMessage = 'Downloading ETF data from Alpha Vantage...';
+                        sourceName = 'Alpha Vantage Listing Status';
+
+                        const avUrl = `https://www.alphavantage.co/query?function=LISTING_STATUS&datatype=csv&apikey=${encodeURIComponent(configuredApiKey)}`;
+                        const avResponse = await fetch(avUrl);
+
+                        if (!avResponse.ok) {
+                            throw new Error(`HTTP ${avResponse.status}`);
+                        }
+
+                        const avBodyText = await avResponse.text();
+                        const trimmed = (avBodyText || '').trim();
+
+                        // Alpha Vantage may return JSON error/note bodies even when CSV requested.
+                        if (trimmed.startsWith('{')) {
+                            let avJson = null;
+                            try {
+                                avJson = JSON.parse(trimmed);
+                            } catch (jsonError) {
+                                avJson = null;
+                            }
+
+                            const avErrorMessage = String(
+                                avJson?.Note || avJson?.Information || avJson?.['Error Message'] || ''
+                            );
+
+                            if (avErrorMessage) {
+                                throw new Error(`Alpha Vantage response: ${avErrorMessage}`);
+                            }
+
+                            throw new Error('Alpha Vantage returned an unexpected response.');
+                        }
+
+                        const lines = trimmed.split(/\r?\n/).filter(line => line.trim());
+                        if (lines.length < 2) {
+                            throw new Error('Alpha Vantage returned no listing rows.');
+                        }
+
+                        const headers = this.parseCSVLine(lines[0]).map(h => String(h || '').trim().toLowerCase());
+                        const symbolIndex = headers.indexOf('symbol');
+                        const nameIndex = headers.indexOf('name');
+                        const exchangeIndex = headers.indexOf('exchange');
+                        const assetTypeIndex = headers.indexOf('assettype');
+                        const statusIndex = headers.indexOf('status');
+
+                        if (symbolIndex === -1 || nameIndex === -1 || assetTypeIndex === -1) {
+                            throw new Error('Alpha Vantage CSV format was not recognized.');
+                        }
+
+                        etfs = lines
+                            .slice(1)
+                            .map(line => this.parseCSVLine(line))
+                            .filter(fields => {
+                                const assetType = String(fields[assetTypeIndex] || '').trim().toUpperCase();
+                                const status = statusIndex >= 0 ? String(fields[statusIndex] || '').trim().toUpperCase() : 'ACTIVE';
+                                const symbol = String(fields[symbolIndex] || '').trim();
+                                const name = String(fields[nameIndex] || '').trim();
+                                return assetType === 'ETF' && status !== 'DELISTED' && symbol && name;
+                            })
+                            .map(fields => ({
+                                symbol: String(fields[symbolIndex] || '').trim().toUpperCase(),
+                                name: String(fields[nameIndex] || '').trim(),
+                                type: 'etf',
+                                last_sale: 0,
+                                net_change: 0,
+                                pct_change: 0,
+                                exchange: String(exchangeIndex >= 0 ? fields[exchangeIndex] : 'ETF').trim() || 'ETF',
+                                updated_at: now
+                            }));
+
+                        if (etfs.length === 0) {
+                            throw new Error('No ETF rows returned from Alpha Vantage listing data.');
+                        }
+
+                        sourceDate = now;
+                    } catch (alphaVantageError) {
+                        console.warn('Alpha Vantage ETF import failed, falling back to public sources:', alphaVantageError);
+                        this.stockImportMessage = 'Alpha Vantage import failed, trying public ETF sources...';
+                    }
+                }
+
+                if (configuredApiKey && provider === 'fmp') {
+                    try {
+                        this.stockImportMessage = 'Downloading ETF data from Financial Modeling Prep...';
+                        sourceName = 'Financial Modeling Prep ETF List';
+
+                        const fmpUrl = `https://financialmodelingprep.com/stable/etf-list?apikey=${encodeURIComponent(configuredApiKey)}`;
+                        const fmpResponse = await fetch(fmpUrl);
+
+                        if (!fmpResponse.ok) {
+                            throw new Error(`HTTP ${fmpResponse.status}`);
+                        }
+
+                        const fmpJson = await fmpResponse.json();
+                        const fmpErrorMessage = String(
+                            fmpJson?.Error || fmpJson?.error || fmpJson?.message || ''
+                        );
+                        if (/restricted endpoint|subscription|upgrade your plan/i.test(fmpErrorMessage)) {
+                            throw new Error('FMP plan restriction: this ETF endpoint is not included in the current subscription tier.');
+                        }
+
+                        const rows = Array.isArray(fmpJson)
+                            ? fmpJson
+                            : (Array.isArray(fmpJson?.data) ? fmpJson.data : []);
+
+                        etfs = rows
+                            .filter(row => (row?.symbol || row?.ticker || row?.code) && (row?.name || row?.companyName || row?.fundName))
+                            .map(row => ({
+                                symbol: String(row.symbol || row.ticker || row.code).trim().toUpperCase(),
+                                name: String(row.name || row.companyName || row.fundName || '').trim(),
+                                type: 'etf',
+                                last_sale: parseFloat(String(row.price || row.lastSalePrice || row.lastSale || row.nav || '0').replace(/[$,]/g, '')) || 0,
+                                net_change: parseFloat(String(row.change || row.netChange || '0').replace(/,/g, '')) || 0,
+                                pct_change: parseFloat(String(row.changesPercentage || row.percentageChange || '0').replace(/[%(),]/g, '')) || 0,
+                                exchange: String(row.exchange || row.exchangeShortName || row.exchangeName || 'ETF').trim() || 'ETF',
+                                updated_at: now
+                            }));
+
+                        if (etfs.length === 0) {
+                            throw new Error('No ETF rows returned');
+                        }
+                    } catch (fmpError) {
+                        console.warn('FMP ETF import failed, falling back to public sources:', fmpError);
+                        const fmpErrorText = String(fmpError?.message || fmpError || '');
+                        if (/plan restriction|restricted endpoint|subscription/i.test(fmpErrorText)) {
+                            this.stockImportMessage = 'FMP key is valid but this ETF endpoint requires a paid plan. Trying public ETF sources...';
+                        } else {
+                            this.stockImportMessage = 'FMP API failed, trying public ETF sources...';
+                        }
+                    }
+                }
+
+                // Primary public source: NASDAQ ETF screener endpoint (no API key)
+                if (etfs.length === 0) try {
+                    const nasdaqUrl = 'https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=9999&offset=0&download=true';
+                    const nasdaqResponse = await fetch(nasdaqUrl, {
+                        headers: {
+                            Accept: 'application/json, text/plain, */*'
+                        }
+                    });
+
+                    if (!nasdaqResponse.ok) {
+                        throw new Error(`HTTP ${nasdaqResponse.status}`);
+                    }
+
+                    const nasdaqJson = await nasdaqResponse.json();
+                    const rows = nasdaqJson?.data?.data?.rows || [];
+                    sourceDate = nasdaqJson?.data?.dataAsOf ? new Date(nasdaqJson.data.dataAsOf).toISOString() : now;
+
+                    etfs = rows
+                        .filter(row => row.symbol && row.companyName)
+                        .map(row => ({
+                            symbol: String(row.symbol).trim().toUpperCase(),
+                            name: String(row.companyName || '').trim(),
+                            type: 'etf',
+                            last_sale: parseFloat(String(row.lastSalePrice || '0').replace(/[$,]/g, '')) || 0,
+                            net_change: parseFloat(String(row.netChange || '0').replace(/,/g, '')) || 0,
+                            pct_change: parseFloat(String(row.percentageChange || '0').replace(/%/g, '')) || 0,
+                            exchange: 'ETF',
+                            updated_at: now
+                        }));
+                } catch (nasdaqError) {
+                    // Secondary source: NASDAQ via CORS proxy
+                    try {
+                        this.stockImportMessage = 'NASDAQ blocked by CORS, retrying via proxy...';
+                        sourceName = 'NASDAQ ETF Screener (via allorigins proxy)';
+
+                        const proxiedNasdaqUrl = 'https://api.allorigins.win/raw?url=' +
+                            encodeURIComponent('https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=9999&offset=0&download=true');
+                        const proxiedResponse = await fetch(proxiedNasdaqUrl);
+                        if (!proxiedResponse.ok) {
+                            throw new Error(`HTTP ${proxiedResponse.status}`);
+                        }
+
+                        const proxiedJson = await proxiedResponse.json();
+                        const rows = proxiedJson?.data?.data?.rows || [];
+                        sourceDate = proxiedJson?.data?.dataAsOf ? new Date(proxiedJson.data.dataAsOf).toISOString() : now;
+
+                        etfs = rows
+                            .filter(row => row.symbol && row.companyName)
+                            .map(row => ({
+                                symbol: String(row.symbol).trim().toUpperCase(),
+                                name: String(row.companyName || '').trim(),
+                                type: 'etf',
+                                last_sale: parseFloat(String(row.lastSalePrice || '0').replace(/[$,]/g, '')) || 0,
+                                net_change: parseFloat(String(row.netChange || '0').replace(/,/g, '')) || 0,
+                                pct_change: parseFloat(String(row.percentageChange || '0').replace(/%/g, '')) || 0,
+                                exchange: 'ETF',
+                                updated_at: now
+                            }));
+                    } catch (proxyError) {
+                        // Fallback source: filter ETF-like rows from the existing broad ticker dataset
+                        this.stockImportMessage = 'Proxy source unavailable, falling back to public GitHub dataset...';
+                        sourceName = 'JNewman fallback (ETF-like filter)';
+
+                        const fallbackUrl = 'https://raw.githubusercontent.com/JNewman-cell/Improved-US-Stock-Symbols/main/all/all_full_tickers.json';
+                        const fallbackResponse = await fetch(fallbackUrl);
+                        if (!fallbackResponse.ok) {
+                            throw new Error(`ETF import failed. NASDAQ error: ${nasdaqError.message}; proxy error: ${proxyError.message}; fallback error: HTTP ${fallbackResponse.status}`);
+                        }
+
+                        const allRows = await fallbackResponse.json();
+
+                        // Heuristic matcher for ETF/ETN-style instruments in broad equity datasets.
+                        // This is intentionally broad so browser-only fallback still returns useful coverage.
+                        const etfLikeName = /\b(ETF|ETN|EXCHANGE[ -]?TRADED|FUND|TRUST|ISHARES|SPDR|VANGUARD|PROSHARES|DIREXION|GLOBAL X|FIRST TRUST|WISDOMTREE|INVESCO)\b/i;
+
+                        etfs = allRows
+                            .filter(row => row?.symbol && row?.name && etfLikeName.test(String(row.name)))
+                            .map(row => ({
+                                symbol: String(row.symbol).trim().toUpperCase(),
+                                name: String(row.name || '').trim(),
+                                type: 'etf',
+                                last_sale: parseFloat(String(row.lastsale || '0').replace(/[$,]/g, '')) || 0,
+                                net_change: parseFloat(String(row.netchange || '0').replace(/,/g, '')) || 0,
+                                pct_change: parseFloat(String(row.pctchange || '0').replace(/%/g, '')) || 0,
+                                exchange: String(row.exchange || 'ALL'),
+                                updated_at: now
+                            }));
+                    }
+                }
+
+                if (etfs.length === 0) {
+                    throw new Error('No ETF records were returned by available sources. If using FMP, this endpoint may require a paid subscription tier. Try Alpha Vantage for a free-key ETF list path.');
+                }
+
+                this.stockImportProgress = 25;
+                this.stockImportMessage = `Found ${etfs.length.toLocaleString()} ETFs. Merging with existing data...`;
+
+                let added = 0;
+                let updated = 0;
+                const total = etfs.length;
+
+                for (let i = 0; i < total; i++) {
+                    const etf = etfs[i];
+                    const existing = await db.stock_data.get(etf.symbol);
+                    if (existing && existing.type === 'etf') {
+                        updated++;
+                    } else {
+                        added++;
+                    }
+                    await db.stock_data.put(etf);
+
+                    if (i % 100 === 0 || i === total - 1) {
+                        this.stockImportProgress = 25 + Math.floor((i / total) * 55);
+                        this.stockImportMessage = `Processing ${i + 1} of ${total.toLocaleString()}...`;
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+                }
+
+                // Update prices on matching user securities
+                this.stockImportProgress = 85;
+                this.stockImportMessage = 'Updating your ETF security prices...';
+                const etfMap = new Map(etfs.map(e => [e.symbol.toUpperCase(), e]));
+                const userSecurities = await db.securities.getAll();
+                for (const sec of userSecurities) {
+                    const sym = (sec.ticker || sec.symbol || '').toUpperCase();
+                    const match = etfMap.get(sym);
+                    if (match && match.last_sale > 0) {
+                        await db.securities.update(sec.id, {
+                            last_sale: match.last_sale,
+                            net_change: match.net_change,
+                            pct_change: match.pct_change,
+                            price_updated_at: match.updated_at
+                        });
+                    }
+                }
+
+                const finalCount = await db.stock_data.count();
+                this.stockDataCount = finalCount;
+                this.stockDataDate = sourceDate;
+                this.stockImportProgress = 0;
+                this.stockImportMessage = '';
+
+                this.stockImportSummary = `<strong>ETF Import Complete!</strong><br>
+                    Added ${added.toLocaleString()} new ETFs, updated ${updated.toLocaleString()} existing<br>
+                    Source: ${sourceName}<br>
+                    Data as of: ${new Date(sourceDate).toLocaleString()}<br>
+                    Total database: ${finalCount.toLocaleString()} securities`;
+
+                await this.loadSecurities();
+                await appLog('info', 'ETF tickers imported', { added, updated, totalCount: finalCount });
+
+            } catch (error) {
+                console.error('ETF import failed:', error);
+                this.stockImportMessage = `Error: ${error.message}`;
+                await appLog('error', 'ETF import failed', { error: error.message });
+            } finally {
+                this.stockDataImporting = false;
+            }
+        },
+
         async clearStockData() {
             if (!confirm('Clear all stock data? This will remove all imported stock information. Your securities, notes, and other data will NOT be affected.')) {
                 return;
@@ -2683,6 +3980,14 @@ function appData() {
                 const result = await stockDataService.downloadLatestData(updateProgress);
                 
                 console.log('Stock data import result:', result);
+
+                let alphaRefreshResult = null;
+                try {
+                    alphaRefreshResult = await this.refreshMissingPricesFromAlphaVantage(updateProgress);
+                } catch (alphaError) {
+                    console.warn('Alpha Vantage price refresh failed:', alphaError);
+                    this.stockImportMessage = 'Alpha Vantage price refresh failed; stock data import still completed.';
+                }
                 
                 // Load stats for sector breakdown
                 await this.loadStockDataStats();
@@ -2701,6 +4006,29 @@ function appData() {
                     console.log('No sector stats available');
                 }
                 
+                if (alphaRefreshResult) {
+                    const checkedCount = alphaRefreshResult.totalCandidates || 0;
+                    const updatedCount = alphaRefreshResult.updated || 0;
+                    const notFound = alphaRefreshResult.notFoundSymbols || [];
+                    const invalid = alphaRefreshResult.invalidSymbols || [];
+                    if (checkedCount > 0 || updatedCount > 0 || notFound.length > 0 || invalid.length > 0) {
+                        summary += '<br><br><strong>Alpha Vantage Price Refresh:</strong>';
+                        summary += `<br>Checked: ${checkedCount.toLocaleString()} • Updated: ${updatedCount.toLocaleString()}`;
+                        if (notFound.length > 0) {
+                            summary += `<br>Not found: ${notFound.slice(0, 25).join(', ')}`;
+                            if (notFound.length > 25) {
+                                summary += ` (+${(notFound.length - 25).toLocaleString()} more)`;
+                            }
+                        }
+                        if (invalid.length > 0) {
+                            summary += `<br>Invalid symbols skipped: ${invalid.slice(0, 25).join(', ')}`;
+                            if (invalid.length > 25) {
+                                summary += ` (+${(invalid.length - 25).toLocaleString()} more)`;
+                            }
+                        }
+                    }
+                }
+
                 this.stockImportSummary = summary;
                 this.stockImportMessage = '';
                 this.stockImportProgress = 0;
@@ -2711,6 +4039,11 @@ function appData() {
                 await this.loadSecurities();
                 
                 await appLog('info', 'Stock data refreshed', result);
+                if (alphaRefreshResult && alphaRefreshResult.updated > 0) {
+                    await appLog('info', 'Alpha Vantage price refresh complete', alphaRefreshResult);
+                } else if (alphaRefreshResult && alphaRefreshResult.skipped) {
+                    await appLog('warn', 'Alpha Vantage price refresh skipped', alphaRefreshResult);
+                }
             } catch (error) {
                 console.error('Failed to refresh stock data:', error);
                 this.stockImportMessage = `Error: ${error.message}`;
@@ -2718,6 +4051,135 @@ function appData() {
             } finally {
                 this.stockDataImporting = false;
             }
+        },
+
+        async refreshMissingPricesFromAlphaVantage(progressCallback = null) {
+            const apiKey = (this.etfApiKeyAlpha || '').trim();
+            if (!apiKey) {
+                return { skipped: true, reason: 'no_key', updated: 0 };
+            }
+
+            const metaSetting = await db.settings.get('alpha_quote_refresh_meta');
+            const today = new Date().toISOString().slice(0, 10);
+            let meta = metaSetting && metaSetting.value ? metaSetting.value : { date: today, count: 0 };
+            if (meta.date !== today) {
+                meta = { date: today, count: 0 };
+            }
+
+            const maxDaily = 25;
+            const remaining = Math.max(0, maxDaily - (meta.count || 0));
+            if (remaining === 0) {
+                return { skipped: true, reason: 'daily_cap', updated: 0, remaining };
+            }
+
+            const securities = await db.securities.getAll();
+            const staleCutoffMs = Date.now() - (24 * 60 * 60 * 1000);
+            const candidates = securities.filter(sec => {
+                const price = parseFloat(sec.last_sale);
+                const updatedAt = Date.parse(sec.price_updated_at || sec.updated_at || '');
+                const isMissing = !Number.isFinite(price) || price <= 0;
+                const isStale = !Number.isFinite(updatedAt) || updatedAt < staleCutoffMs;
+                return isMissing || isStale;
+            });
+
+            if (candidates.length === 0) {
+                return { skipped: true, reason: 'no_candidates', updated: 0 };
+            }
+
+            const secBySymbol = new Map();
+            const invalidSymbols = [];
+            for (const sec of candidates) {
+                const symbol = String(sec.symbol || '').trim().toUpperCase();
+                if (!symbol) {
+                    continue;
+                }
+                if (!/^[A-Z0-9.-]+$/.test(symbol)) {
+                    invalidSymbols.push(symbol);
+                    continue;
+                }
+                if (!secBySymbol.has(symbol)) {
+                    secBySymbol.set(symbol, []);
+                }
+                secBySymbol.get(symbol).push(sec);
+            }
+
+            const symbols = Array.from(secBySymbol.keys()).slice(0, remaining);
+
+            if (symbols.length === 0) {
+                return { skipped: true, reason: 'no_symbols', updated: 0, invalidSymbols };
+            }
+
+            let updated = 0;
+            const now = new Date().toISOString();
+            const notFoundSymbols = [];
+
+            const minDelayMs = 1200;
+            let lastRequestAt = 0;
+
+            for (let i = 0; i < symbols.length; i++) {
+                const symbol = symbols[i];
+                const percent = 85 + Math.floor((i / symbols.length) * 10);
+                if (progressCallback) {
+                    progressCallback(`Refreshing ${symbol} from Alpha Vantage...`, percent);
+                } else {
+                    this.stockImportMessage = 'Refreshing missing prices from Alpha Vantage...';
+                }
+
+                const nowMs = Date.now();
+                const waitMs = Math.max(0, minDelayMs - (nowMs - lastRequestAt));
+                if (waitMs > 0) {
+                    await new Promise(resolve => setTimeout(resolve, waitMs));
+                }
+                lastRequestAt = Date.now();
+
+                const url = `https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(apiKey)}`;
+                const response = await fetch(url);
+                if (!response.ok) {
+                    throw new Error(`Alpha Vantage price refresh failed (HTTP ${response.status})`);
+                }
+
+                const data = await response.json();
+                meta.count = (meta.count || 0) + 1;
+                const note = String(data?.Note || data?.Information || data?.['Error Message'] || '');
+                if (note) {
+                    await db.settings.put({ key: 'alpha_quote_refresh_meta', value: meta });
+                    return {
+                        skipped: true,
+                        reason: 'rate_limited',
+                        error: note,
+                        updated,
+                        invalidSymbols
+                    };
+                }
+
+                const quote = data?.['Global Quote'] || {};
+                const priceValue = parseFloat(quote['05. price'] || quote['08. previous close']);
+                if (!Number.isFinite(priceValue) || priceValue <= 0) {
+                    notFoundSymbols.push(symbol);
+                    continue;
+                }
+
+                const securitiesForSymbol = secBySymbol.get(symbol) || [];
+                for (const sec of securitiesForSymbol) {
+                    await db.securities.put({
+                        ...sec,
+                        last_sale: priceValue,
+                        price_updated_at: now,
+                        updated_at: now
+                    });
+                    updated++;
+                }
+
+            }
+
+            await db.settings.put({ key: 'alpha_quote_refresh_meta', value: meta });
+            await appLog('info', 'Alpha Vantage price refresh details', {
+                checked: symbols.length,
+                updated,
+                not_found: notFoundSymbols,
+                invalid_symbols: invalidSymbols
+            });
+            return { updated, totalCandidates: symbols.length, invalidSymbols, remaining: maxDaily - meta.count };
         },
         
         async checkStockDataStatus() {
@@ -3249,8 +4711,10 @@ Do you want to continue?`;
                             this.syncConnected = false;
                             this.cloudProvider = null;
                             
-                            // Show user-friendly message
-                            showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
+                            // Show user-friendly message  
+                            if (typeof window.showToast === 'function') {
+                                window.showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
+                            }
                             return;
                         }
                         throw authError;
@@ -3291,11 +4755,28 @@ Do you want to continue?`;
                 const db = await openDB();
                 const tx = db.transaction(['sync_metadata'], 'readonly');
                 const store = tx.objectStore('sync_metadata');
-                const authData = await store.get('google_drive_auth');
+                
+                // Get authData and log WITH stack trace if it exists
+                const authData = await new Promise((resolve, reject) => {
+                    const request = store.get('google_drive_auth');
+                    request.onsuccess = () => resolve(request.result);
+                    request.onerror = () => reject(request.error);
+                });
                 
                 console.log('[Sync] IndexedDB auth data:', authData ? 'found' : 'not found');
+                if (authData) {
+                    console.log('[Sync] Auth data details:', {
+                        has_access_token: !!authData.access_token,
+                        has_refresh_token: !!authData.refresh_token,
+                        access_token_length: authData.access_token?.length || 0,
+                        refresh_token_length: authData.refresh_token?.length || 0,
+                        expires_at: authData.expires_at,
+                        full_object: authData
+                    });
+                    console.trace('[Sync] Stack trace of where this is being read from');
+                }
                 
-                if (authData && authData.access_token) {
+                if (authData && authData.access_token && authData.refresh_token) {
                     console.log('[Sync] Restoring tokens from IndexedDB to localStorage');
                     this.cloudProvider = new GoogleDriveProvider();
                     
@@ -3320,7 +4801,9 @@ Do you want to continue?`;
                             this.cloudProvider = null;
                             
                             // Show user-friendly message
-                            showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
+                            if (typeof window.showToast === 'function') {
+                                window.showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
+                            }
                             return;
                         }
                         throw authError;
@@ -3356,6 +4839,19 @@ Do you want to continue?`;
                     // Immediately fetch runlog count (don't wait for first timer tick)
                     await this.checkForRemoteUpdates();
                 } else {
+                    // No valid tokens found
+                    if (authData && (!authData.access_token || !authData.refresh_token)) {
+                        console.warn('[Sync] IndexedDB has incomplete auth data (missing tokens), cleaning up...');
+                        // Clean up corrupted auth data
+                        const db = await openDB();
+                        const tx = db.transaction(['sync_metadata'], 'readwrite');
+                        const store = tx.objectStore('sync_metadata');
+                        await new Promise((resolve, reject) => {
+                            const request = store.delete('google_drive_auth');
+                            request.onsuccess = () => resolve();
+                            request.onerror = () => reject(request.error);
+                        });
+                    }
                     console.log('[Sync] No OAuth tokens found');
                 }
             } catch (error) {

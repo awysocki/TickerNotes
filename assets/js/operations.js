@@ -98,6 +98,11 @@ async function applyOperation(operation) {
                 for (const note of notes) {
                     await db.notes.delete(note.id);
                 }
+                // Also delete associated transactions
+                const transactions = await db.transactions.getByIndex('security_id', data.security_id || data.id);
+                for (const transaction of transactions) {
+                    await db.transactions.delete(transaction.id);
+                }
                 break;
                 
             case 'toggle_security_active':
@@ -116,6 +121,24 @@ async function applyOperation(operation) {
                         first_purchase_price: data.first_purchase_price,
                         first_quantity: data.first_quantity
                     });
+                }
+                break;
+
+            case 'add_transaction':
+            case 'transaction_create':
+                await db.transactions.put(data.data || data);
+                break;
+
+            case 'delete_transaction':
+            case 'transaction_delete':
+                await db.transactions.delete(data.transaction_id || data.id);
+                break;
+
+            case 'update_transaction':
+            case 'transaction_update':
+                const existingTransaction = await db.transactions.get(data.transaction_id || data.id);
+                if (existingTransaction) {
+                    await db.transactions.put({ ...existingTransaction, ...(data.data || data) });
                 }
                 break;
                 
@@ -206,6 +229,11 @@ async function applyOperation(operation) {
                     const secNotes = await db.notes.getByIndex('security_id', securityId);
                     for (const note of secNotes) {
                         await db.notes.delete(note.id);
+                    }
+                    // Also delete associated transactions
+                    const secTransactions = await db.transactions.getByIndex('security_id', securityId);
+                    for (const transaction of secTransactions) {
+                        await db.transactions.delete(transaction.id);
                     }
                 }
                 break;

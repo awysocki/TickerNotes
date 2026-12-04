@@ -4,7 +4,7 @@
  */
 
 const DB_NAME = 'TickerNotesDB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /**
  * Database schema definition
@@ -24,6 +24,14 @@ const DB_STORES = {
         indexes: [
             { name: 'security_id', keyPath: 'security_id', unique: false },
             { name: 'created_at', keyPath: 'created_at', unique: false }
+        ]
+    },
+    transactions: {
+        keyPath: 'id',
+        indexes: [
+            { name: 'security_id', keyPath: 'security_id', unique: false },
+            { name: 'executed_at', keyPath: 'executed_at', unique: false },
+            { name: 'type', keyPath: 'type', unique: false }
         ]
     },
     groups: {
@@ -214,6 +222,7 @@ class DBStore {
 const db = {
     securities: new DBStore('securities'),
     notes: new DBStore('notes'),
+    transactions: new DBStore('transactions'),
     groups: new DBStore('groups'),
     settings: new DBStore('settings'),
     local_runlog: new DBStore('local_runlog'),
@@ -402,6 +411,7 @@ async function exportData() {
             device_id: await getDeviceId(),
             securities: await db.securities.getAll(),
             notes: await db.notes.getAll(),
+            transactions: await db.transactions.getAll(),
             groups: await db.groups.getAll(),
             settings: await db.settings.getAll(),
             sync_metadata: await getSyncMetadata()
@@ -430,6 +440,9 @@ async function importData(data) {
         for (const note of data.notes || []) {
             await db.notes.put(note);
         }
+        for (const transaction of data.transactions || []) {
+            await db.transactions.put(transaction);
+        }
         for (const group of data.groups || []) {
             await db.groups.put(group);
         }
@@ -449,6 +462,7 @@ async function clearAllData() {
     try {
         await db.securities.clear();
         await db.notes.clear();
+        await db.transactions.clear();
         await db.groups.clear();
         await db.local_runlog.clear();
         await db.stock_data.clear();

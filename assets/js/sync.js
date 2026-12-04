@@ -13,6 +13,61 @@ class SyncService {
         this.lastSyncTime = null;
         this.autoSyncEnabled = false;
         this.autoSyncInterval = null;
+        this.currentAppVersion = (typeof APP_VERSION !== 'undefined' && APP_VERSION) ? APP_VERSION : '0.0.0';
+        this.minAppVersionForTransactionModel = '0.3.67';
+    }
+
+    compareVersions(a, b) {
+        const aParts = String(a || '0.0.0').split('.').map(n => parseInt(n, 10) || 0);
+        const bParts = String(b || '0.0.0').split('.').map(n => parseInt(n, 10) || 0);
+        const len = Math.max(aParts.length, bParts.length);
+        for (let i = 0; i < len; i++) {
+            const aVal = aParts[i] || 0;
+            const bVal = bParts[i] || 0;
+            if (aVal > bVal) return 1;
+            if (aVal < bVal) return -1;
+        }
+        return 0;
+    }
+
+    async getRemoteCompatibilityInfo() {
+        const snapshot = await this.provider.readSnapshot();
+        if (!snapshot) {
+            return {
+                snapshot: null,
+                minAppVersion: null,
+                dataModelVersion: null
+            };
+        }
+
+        return {
+            snapshot,
+            minAppVersion: snapshot.min_app_version || null,
+            dataModelVersion: snapshot.data_model_version || null
+        };
+    }
+
+    async enforceCloudCompatibilityForWrite() {
+        const remote = await this.getRemoteCompatibilityInfo();
+        if (!remote.minAppVersion) {
+            return;
+        }
+
+        if (this.compareVersions(this.currentAppVersion, remote.minAppVersion) < 0) {
+            throw new Error(`UPGRADE_REQUIRED: Cloud data requires app version ${remote.minAppVersion} or newer. Current version is ${this.currentAppVersion}.`);
+        }
+    }
+
+    async ensureCloudCompatibilityMarker() {
+        const remote = await this.getRemoteCompatibilityInfo();
+        const missingMarker = !remote.snapshot || !remote.minAppVersion;
+        const outdatedMarker = remote.minAppVersion &&
+            this.compareVersions(remote.minAppVersion, this.minAppVersionForTransactionModel) < 0;
+
+        if (missingMarker || outdatedMarker) {
+            console.log('[Sync] Cloud compatibility marker missing/outdated, creating snapshot marker...');
+            await this.createSnapshot();
+        }
     }
     
     /**
@@ -53,6 +108,9 @@ class SyncService {
             // 2. Push changes (upload local operations)
             const pushResult = await this.pushChanges();
             console.log(`[Sync] Push phase: ${pushResult.uploaded} operations uploaded`);
+
+            // 2.5 Ensure cloud snapshot has current compatibility guard metadata.
+            await this.ensureCloudCompatibilityMarker();
             
             // 3. Update last sync timestamp
             const metadata = await getSyncMetadata();
@@ -196,6 +254,9 @@ class SyncService {
     async pushChanges() {
         try {
             console.log('Pushing changes to cloud...');
+
+            // Prevent writes from clients older than cloud-required minimum version.
+            await this.enforceCloudCompatibilityForWrite();
             
             // 1. Get unsynced operations
             const localOps = await getUnsyncedOperations();
@@ -371,12 +432,15 @@ class SyncService {
             
             const snapshot = {
                 version: '1.0',
+                data_model_version: 2,
+                min_app_version: this.minAppVersionForTransactionModel,
                 created_at: new Date().toISOString(),
                 device_id: deviceId,
                 last_sequence: lastSequence,
                 data: {
                     securities: await db.securities.getAll(),
                     notes: await db.notes.getAll(),
+                    transactions: await db.transactions.getAll(),
                     groups: await db.groups.getAll(),
                     settings: await db.settings.getAll()
                 }
@@ -420,6 +484,7 @@ class SyncService {
             // Clear existing data
             await db.securities.clear();
             await db.notes.clear();
+            await db.transactions.clear();
             await db.groups.clear();
             
             // Load snapshot data
@@ -429,8 +494,50 @@ class SyncService {
             for (const note of snapshot.data.notes || []) {
                 await db.notes.put(note);
             }
+            for (const transaction of snapshot.data.transactions || []) {
+                await db.transactions.put(transaction);
+            }
             for (const group of snapshot.data.groups || []) {
                 await db.groups.put(group);
+            }
+            const syncSettingKeys = new Set([
+                'etf_api_provider',
+                'etf_api_key_alpha',
+                'etf_api_key_fmp',
+                'etf_api_key'
+            ]);
+            let providerValue = 'alphavantage';
+            let legacyKeyValue = null;
+            let hasAlphaKey = false;
+            let hasFmpKey = false;
+
+            for (const setting of snapshot.data.settings || []) {
+                if (!setting || !syncSettingKeys.has(setting.key)) {
+                    continue;
+                }
+                if (setting.key === 'etf_api_provider') {
+                    providerValue = setting.value || providerValue;
+                    await db.settings.put({ key: setting.key, value: setting.value });
+                    continue;
+                }
+                if (setting.key === 'etf_api_key') {
+                    legacyKeyValue = setting.value;
+                    continue;
+                }
+                if (setting.key === 'etf_api_key_alpha') {
+                    hasAlphaKey = true;
+                }
+                if (setting.key === 'etf_api_key_fmp') {
+                    hasFmpKey = true;
+                }
+                await db.settings.put({ key: setting.key, value: setting.value });
+            }
+
+            if (legacyKeyValue && !hasAlphaKey && !hasFmpKey) {
+                const targetKey = (providerValue || 'alphavantage') === 'fmp'
+                    ? 'etf_api_key_fmp'
+                    : 'etf_api_key_alpha';
+                await db.settings.put({ key: targetKey, value: legacyKeyValue });
             }
             
             // Update sync metadata

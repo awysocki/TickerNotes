@@ -112,6 +112,14 @@
 
             <!-- SECURITIES LIST VIEW -->
             <main x-show="currentView === 'securities' && !showPinSetupModal && !showPinEntryModal" class="container py-4">
+                <div x-show="migrationNotice" class="alert alert-info d-flex justify-content-between align-items-start" role="alert">
+                    <div>
+                        <i class="bi bi-arrow-repeat"></i>
+                        <span x-text="migrationNotice"></span>
+                    </div>
+                    <button type="button" class="btn-close" aria-label="Dismiss" @click="migrationNotice = null"></button>
+                </div>
+
                 <div class="row mb-4">
                     <div class="col-12 col-md-6">
                         <div class="input-group">
@@ -239,7 +247,7 @@
                                             </div>
                                         </div>
                                         <div x-show="security.last_sale" class="text-end">
-                                            <div class="fw-bold" x-text="formatCurrency(security.last_sale, 4)"></div>
+                                            <div class="fw-bold" x-text="formatCurrency(security.last_sale)"></div>
                                             <div class="small" :class="security.net_change > 0 ? 'text-success' : (security.net_change < 0 ? 'text-danger' : 'text-muted')">
                                                 <i x-show="security.net_change > 0" class="bi bi-arrow-up"></i>
                                                 <i x-show="security.net_change < 0" class="bi bi-arrow-down"></i>
@@ -251,8 +259,8 @@
                                     
                                     <!-- Purchase info and gains/losses -->
                                     <div x-show="security.first_purchase_price || security.first_quantity" class="mb-2 d-flex gap-2 flex-wrap">
-                                        <span x-show="security.first_purchase_price && security.first_quantity" class="badge bg-secondary" :title="security.first_purchase_date ? 'Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : ''">
-                                            Purchase: <span x-text="parseFloat(security.first_quantity).toLocaleString() + '@' + formatCurrency(security.first_purchase_price, 4)"></span>
+                                        <span x-show="security.first_purchase_price && security.first_quantity" class="badge bg-secondary" :title="'Original cost: ' + formatCurrency(parseFloat(security.first_purchase_price) * parseFloat(security.first_quantity)) + (security.first_purchase_date ? ' (Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) + ')' : '')">
+                                            Purchase: <span x-text="formatQuantity(security.first_quantity) + '@' + formatCurrency(security.first_purchase_price, 4)"></span>
                                         </span>
                                         <span x-show="security.first_purchase_price && !security.first_quantity" class="badge bg-secondary" :title="security.first_purchase_date ? 'Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : ''">
                                             Purchase: <span x-text="formatCurrency(security.first_purchase_price, 4)"></span>
@@ -266,9 +274,8 @@
                                         <span x-show="security.first_purchase_price && security.last_sale && security.first_quantity" 
                                             class="badge" 
                                             :class="((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)) >= 0 ? 'badge-outline-gain' : 'badge-outline-loss'"
-                                            :title="'Purchased: ' + parseFloat(security.first_quantity).toLocaleString() + ' shares @ ' + formatCurrency(security.first_purchase_price, 4)"
                                         >
-                                            Total: <span x-text="(((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)) >= 0 ? '▲ +' : '▼ ') + formatCurrency((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)).substring(1)"></span>
+                                            Total: <span x-text="formatCurrency(parseFloat(security.last_sale) * parseFloat(security.first_quantity))"></span>
                                         </span>
                                     </div>
                                     
@@ -313,7 +320,7 @@
                                             :style="'background-color: ' + getGroupColor(security.group_id) + '; color: white;'" 
                                             x-text="getGroupName(security.group_id)"></span>
                                         <div x-show="security.last_sale && security.last_sale !== '' && security.last_sale !== null" class="d-flex align-items-center gap-2">
-                                            <span class="fw-bold" x-text="formatCurrency(security.last_sale, 4)"></span>
+                                            <span class="fw-bold" x-text="formatCurrency(security.last_sale)"></span>
                                             <span class="small" :class="security.net_change > 0 ? 'text-success' : (security.net_change < 0 ? 'text-danger' : 'text-muted')">
                                                 <i x-show="security.net_change > 0" class="bi bi-arrow-up"></i>
                                                 <i x-show="security.net_change < 0" class="bi bi-arrow-down"></i>
@@ -324,9 +331,9 @@
                                         <!-- Purchase/Gain badges on new line for mobile -->
                                         <div class="w-100 d-md-none"></div>
                                         <!-- Show purchase price if available -->
-                                        <span x-show="security.first_purchase_price && security.first_quantity" class="badge bg-secondary" :title="security.first_purchase_date ? 'Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : ''">
+                                        <span x-show="security.first_purchase_price && security.first_quantity" class="badge bg-secondary" :title="'Original cost: ' + formatCurrency(parseFloat(security.first_purchase_price) * parseFloat(security.first_quantity)) + (security.first_purchase_date ? ' (Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) + ')' : '')">
                                             <span class="d-none d-sm-inline">Purchase: </span>
-                                            <span x-text="parseFloat(security.first_quantity).toLocaleString() + '@' + formatCurrency(security.first_purchase_price, 4)"></span>
+                                            <span x-text="formatQuantityFixed(security.first_quantity) + '@' + formatCurrency(security.first_purchase_price, 4)"></span>
                                         </span>
                                         <span x-show="security.first_purchase_price && !security.first_quantity" class="badge bg-secondary" :title="security.first_purchase_date ? 'Purchased on ' + new Date(security.first_purchase_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : ''">
                                             <span class="d-none d-sm-inline">Purchase: </span>
@@ -343,10 +350,9 @@
                                         <span x-show="security.first_purchase_price && security.last_sale && security.first_quantity" 
                                             class="badge fs-6" 
                                             :class="((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)) >= 0 ? 'badge-outline-gain' : 'badge-outline-loss'"
-                                            :title="'Purchased: ' + parseFloat(security.first_quantity).toLocaleString() + ' shares @ ' + formatCurrency(security.first_purchase_price, 4)"
                                         >
                                             <span class="d-none d-sm-inline">Total: </span>
-                                            <span x-text="(((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)) >= 0 ? '▲ +' : '▼ ') + formatCurrency((parseFloat(security.last_sale) - parseFloat(security.first_purchase_price)) * parseFloat(security.first_quantity)).substring(1)"></span>
+                                            <span x-text="formatCurrency(parseFloat(security.last_sale) * parseFloat(security.first_quantity))"></span>
                                         </span>
                                     </div>
                                 </div>
@@ -429,7 +435,7 @@
                                 </div>
                             </div>
                             <div x-show="currentSecurity?.last_sale" class="text-end">
-                                <div class="fs-3 fw-bold" x-text="formatCurrency(currentSecurity?.last_sale, 4)"></div>
+                                <div class="fs-3 fw-bold" x-text="formatCurrency(currentSecurity?.last_sale)"></div>
                                 <div class="d-flex align-items-center justify-content-end gap-1">
                                     <i x-show="currentSecurity?.net_change > 0" class="bi bi-arrow-up-circle-fill text-success"></i>
                                     <i x-show="currentSecurity?.net_change < 0" class="bi bi-arrow-down-circle-fill text-danger"></i>
@@ -460,10 +466,141 @@
                     <div class="card-body">
                         <!-- View Mode -->
                         <div x-show="!editingPurchase">
-                            <div x-show="!firstPurchaseDate && !firstPurchasePrice && !firstQuantity" class="text-muted">
-                                <p class="mb-0">No purchase information recorded. Click the pencil to add details.</p>
+                            <div x-show="transactionHistory.length === 0 && !firstPurchaseDate && !firstPurchasePrice && !firstQuantity" class="text-muted">
+                                <p class="mb-0">No BUY/SELL/SPLIT transactions recorded yet. Click the pencil to add your first event.</p>
                             </div>
-                            <div x-show="firstPurchaseDate || firstPurchasePrice || firstQuantity" class="row g-3">
+                            <div x-show="transactionHistory.length > 0" class="row g-3">
+                                <div class="col-md-4" x-show="firstPurchaseDate">
+                                    <label class="form-label text-muted small">First Buy Date</label>
+                                    <div class="fw-semibold" x-text="formatDate(firstPurchaseDate)"></div>
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label text-muted small">Current Quantity</label>
+                                    <div class="fw-semibold" x-text="formatQuantityFixed(holdingsQuantity || 0)"></div>
+                                </div>
+                                <div class="col-md-4" x-show="holdingsAveragePrice">
+                                    <label class="form-label text-muted small">Average Cost / Share</label>
+                                    <div class="fw-semibold" x-text="formatCurrency(holdingsAveragePrice, 4)"></div>
+                                </div>
+                                <div class="col-md-4" x-show="holdingTermInfo">
+                                    <label class="form-label text-muted small">Holding Term</label>
+                                    <div class="fw-semibold" :class="holdingTermInfo?.isLongTerm ? 'text-success' : 'text-warning'" x-text="holdingTermInfo?.label || ''"></div>
+                                    <div class="small text-muted" x-text="holdingTermInfo?.longTermDateDisplay ? ('Long-term on ' + holdingTermInfo.longTermDateDisplay) : ''"></div>
+                                </div>
+                                <div class="col-12" x-show="holdingsQuantity > 0 && holdingsAveragePrice && currentSecurity?.last_sale">
+                                    <div class="border-top pt-3">
+                                        <div class="row">
+                                            <div class="col-md-6">
+                                                <label class="form-label text-muted small">Cost Basis</label>
+                                                <div class="fw-semibold" x-text="formatCurrency(holdingsCostBasis)"></div>
+                                            </div>
+                                            <div class="col-md-6">
+                                                <label class="form-label text-muted small">Unrealized P/L</label>
+                                                <div 
+                                                    class="fw-bold fs-5" 
+                                                    :class="currentSecurity?.last_sale && ((parseFloat(currentSecurity.last_sale) - parseFloat(holdingsAveragePrice || 0)) * (parseFloat(holdingsQuantity) || 0)) >= 0 ? 'text-gain' : 'text-loss'"
+                                                    :title="currentSecurity?.last_sale ? ('Per Share: ' + ((parseFloat(currentSecurity.last_sale) - parseFloat(holdingsAveragePrice || 0)) >= 0 ? '▲ +' : '▼ ') + formatCurrency(parseFloat(currentSecurity.last_sale) - parseFloat(holdingsAveragePrice || 0), 4).substring(1)) : ''"
+                                                    x-text="currentSecurity?.last_sale ? ((((parseFloat(currentSecurity.last_sale) - parseFloat(holdingsAveragePrice || 0)) * (parseFloat(holdingsQuantity) || 0)) >= 0 ? '▲ +' : '▼ ') + formatCurrency((parseFloat(currentSecurity.last_sale) - parseFloat(holdingsAveragePrice || 0)) * (parseFloat(holdingsQuantity) || 0)).substring(1)) : ''"
+                                                ></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="col-12">
+                                    <div class="border-top pt-3">
+                                        <label class="form-label text-muted small">Recent Transactions</label>
+                                        <div class="table-responsive">
+                                            <table class="table table-sm align-middle mb-0">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Date/Time</th>
+                                                        <th>Type</th>
+                                                        <th class="text-end">Qty</th>
+                                                        <th class="text-end">Price</th>
+                                                        <th>Note</th>
+                                                        <th class="text-end">Actions</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <template x-for="tx in displayedTransactionHistory" :key="tx.id">
+                                                        <tr>
+                                                            <td x-text="formatDate(tx.executed_at || tx.created_at)"></td>
+                                                            <td>
+                                                                <span class="badge" :class="(tx.type || 'BUY') === 'SELL' ? 'bg-danger' : ((tx.type || 'BUY') === 'SPLIT' ? 'bg-secondary' : 'bg-success')" x-text="(tx.type || 'BUY')"></span>
+                                                                <small x-show="tx.auto_generated && tx.source === 'split_cash_in_lieu'" class="text-muted ms-1">(auto)</small>
+                                                                <template x-if="getLotTermBadge(tx)">
+                                                                    <span
+                                                                        class="badge ms-1"
+                                                                        :class="getLotTermBadge(tx).isLongTerm ? 'bg-success' : 'bg-warning text-dark'"
+                                                                        :title="getLotTermBadge(tx).title"
+                                                                        x-text="getLotTermBadge(tx).label"
+                                                                    ></span>
+                                                                </template>
+                                                            </td>
+                                                            <td class="text-end" x-text="(tx.type || 'BUY') === 'SPLIT' ? ((tx.split_numerator || tx.numerator || '?') + ':' + (tx.split_denominator || tx.denominator || '?')) : formatQuantityFixed(tx.quantity || 0)"></td>
+                                                            <td class="text-end" x-text="(tx.type || 'BUY') === 'SPLIT' ? '-' : formatCurrency(tx.price || 0, 4)"></td>
+                                                            <td class="small text-muted">
+                                                                <div x-show="editingTransactionNoteId !== tx.id" x-text="tx.note || ''"></div>
+                                                                <div x-show="editingTransactionNoteId === tx.id">
+                                                                    <textarea
+                                                                        class="form-control form-control-sm"
+                                                                        x-model="transactionNoteDraft"
+                                                                        rows="2"
+                                                                        placeholder="Add a note to this transaction"
+                                                                    ></textarea>
+                                                                </div>
+                                                            </td>
+                                                            <td class="text-end">
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm btn-outline-secondary me-1"
+                                                                    x-show="editingTransactionNoteId !== tx.id"
+                                                                    @click="startEditTransactionNote(tx)"
+                                                                    title="Edit note"
+                                                                >
+                                                                    <i class="bi bi-pencil"></i>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm btn-primary me-1"
+                                                                    x-show="editingTransactionNoteId === tx.id"
+                                                                    @click="saveTransactionNote(tx.id)"
+                                                                    title="Save note"
+                                                                >
+                                                                    <i class="bi bi-check-lg"></i>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm btn-outline-secondary me-1"
+                                                                    x-show="editingTransactionNoteId === tx.id"
+                                                                    @click="cancelEditTransactionNote()"
+                                                                    title="Cancel note edit"
+                                                                >
+                                                                    <i class="bi bi-x-lg"></i>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm btn-outline-danger"
+                                                                    @click="deleteTransaction(tx.id)"
+                                                                    title="Delete transaction"
+                                                                >
+                                                                    <i class="bi bi-trash"></i>
+                                                                </button>
+                                                            </td>
+                                                        </tr>
+                                                    </template>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        <div class="mt-2" x-show="transactionHistory.length > 8">
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @click="showAllTransactions = !showAllTransactions">
+                                                <span x-text="showAllTransactions ? 'Show Less' : ('Show All (' + transactionHistory.length + ')')"></span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div x-show="transactionHistory.length === 0 && (firstPurchaseDate || firstPurchasePrice || firstQuantity)" class="row g-3">
                                 <div class="col-md-4" x-show="firstPurchaseDate">
                                     <label class="form-label text-muted small">Purchase Date</label>
                                     <div class="fw-semibold" x-text="formatDate(firstPurchaseDate)"></div>
@@ -474,7 +611,12 @@
                                 </div>
                                 <div class="col-md-4" x-show="firstQuantity">
                                     <label class="form-label text-muted small">Quantity</label>
-                                    <div class="fw-semibold" x-text="parseFloat(firstQuantity).toLocaleString()"></div>
+                                    <div class="fw-semibold" x-text="formatQuantityFixed(firstQuantity)"></div>
+                                </div>
+                                <div class="col-md-4" x-show="holdingTermInfo">
+                                    <label class="form-label text-muted small">Holding Term</label>
+                                    <div class="fw-semibold" :class="holdingTermInfo?.isLongTerm ? 'text-success' : 'text-warning'" x-text="holdingTermInfo?.label || ''"></div>
+                                    <div class="small text-muted" x-text="holdingTermInfo?.longTermDateDisplay ? ('Long-term on ' + holdingTermInfo.longTermDateDisplay) : ''"></div>
                                 </div>
                                 <div class="col-12" x-show="firstPurchasePrice && currentSecurity?.last_sale">
                                     <div class="border-top pt-3">
@@ -484,11 +626,11 @@
                                                 <div class="fw-semibold" x-text="formatCurrency(parseFloat(firstPurchasePrice) * (parseFloat(firstQuantity) || 1))"></div>
                                             </div>
                                             <div class="col-md-6">
-                                                <label class="form-label text-muted small">Total</label>
+                                                <label class="form-label text-muted small">Unrealized P/L</label>
                                                 <div 
                                                     class="fw-bold fs-5" 
                                                     :class="currentSecurity?.last_sale && ((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) * (parseFloat(firstQuantity) || 1)) >= 0 ? 'text-gain' : 'text-loss'"
-                                                    :title="currentSecurity?.last_sale ? ('Per Share: ' + ((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) >= 0 ? '▲ +' : '▼ ') + formatCurrency(parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice), 4).substring(1) + ' (' + (((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) / parseFloat(firstPurchasePrice)) * 100).toFixed(1) + '%)') : ''"
+                                                    :title="currentSecurity?.last_sale ? ('Per Share: ' + ((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) >= 0 ? '▲ +' : '▼ ') + formatCurrency(parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice), 4).substring(1)) : ''"
                                                     x-text="currentSecurity?.last_sale ? ((((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) * (parseFloat(firstQuantity) || 1)) >= 0 ? '▲ +' : '▼ ') + formatCurrency((parseFloat(currentSecurity.last_sale) - parseFloat(firstPurchasePrice)) * (parseFloat(firstQuantity) || 1)).substring(1)) : ''"
                                                 ></div>
                                             </div>
@@ -504,7 +646,15 @@
                             <form @submit.prevent="savePurchaseInfo()">
                                 <div class="row g-3">
                                     <div class="col-md-4">
-                                        <label for="editPurchaseDate" class="form-label">Purchase Date</label>
+                                        <label for="editTransactionType" class="form-label">Type</label>
+                                        <select class="form-select" id="editTransactionType" x-model="purchaseEdit.type">
+                                            <option value="BUY">BUY</option>
+                                            <option value="SELL">SELL</option>
+                                            <option value="SPLIT">SPLIT</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label for="editPurchaseDate" class="form-label">Date</label>
                                         <input 
                                             type="date" 
                                             class="form-control" 
@@ -513,6 +663,15 @@
                                         >
                                     </div>
                                     <div class="col-md-4">
+                                        <label for="editPurchaseTime" class="form-label">Time</label>
+                                        <input 
+                                            type="time" 
+                                            class="form-control" 
+                                            id="editPurchaseTime"
+                                            x-model="purchaseEdit.time"
+                                        >
+                                    </div>
+                                    <div class="col-md-6" x-show="purchaseEdit.type !== 'SPLIT'">
                                         <label for="editPurchasePrice" class="form-label">Price per Share</label>
                                         <input 
                                             type="number" 
@@ -524,7 +683,7 @@
                                             min="0"
                                         >
                                     </div>
-                                    <div class="col-md-4">
+                                    <div class="col-md-6" x-show="purchaseEdit.type !== 'SPLIT'">
                                         <label for="editQuantity" class="form-label">Quantity</label>
                                         <input 
                                             type="number" 
@@ -536,11 +695,94 @@
                                             min="0"
                                         >
                                     </div>
+                                    <div class="col-md-6" x-show="purchaseEdit.type === 'SPLIT'">
+                                        <label for="editSplitNumerator" class="form-label">Split Numerator</label>
+                                        <input 
+                                            type="number" 
+                                            class="form-control" 
+                                            id="editSplitNumerator"
+                                            x-model="purchaseEdit.splitNumerator"
+                                            placeholder="e.g. 4"
+                                            step="1"
+                                            min="1"
+                                        >
+                                    </div>
+                                    <div class="col-md-6" x-show="purchaseEdit.type === 'SPLIT'">
+                                        <label for="editSplitDenominator" class="form-label">Split Denominator</label>
+                                        <input 
+                                            type="number" 
+                                            class="form-control" 
+                                            id="editSplitDenominator"
+                                            x-model="purchaseEdit.splitDenominator"
+                                            placeholder="e.g. 1"
+                                            step="1"
+                                            min="1"
+                                        >
+                                    </div>
+                                    <div class="col-12" x-show="purchaseEdit.type === 'SPLIT'">
+                                        <div class="form-check mt-1">
+                                            <input class="form-check-input" type="checkbox" id="splitKeepFractional" x-model="purchaseEdit.splitKeepFractional">
+                                            <label class="form-check-label" for="splitKeepFractional">
+                                                Keep fractional shares
+                                            </label>
+                                        </div>
+                                        <small class="text-muted d-block">Uncheck this to auto-create a SELL event for the fractional remainder (cash in lieu).</small>
+                                    </div>
+                                    <div class="col-md-6" x-show="purchaseEdit.type === 'SPLIT' && !purchaseEdit.splitKeepFractional">
+                                        <label for="splitCashInLieuPrice" class="form-label">Cash-in-Lieu Price</label>
+                                        <input 
+                                            type="number" 
+                                            class="form-control" 
+                                            id="splitCashInLieuPrice"
+                                            x-model="purchaseEdit.splitCashInLieuPrice"
+                                            placeholder="0.0000"
+                                            step="0.0001"
+                                            min="0"
+                                        >
+                                    </div>
+                                    <div class="col-12">
+                                        <label for="editTransactionNote" class="form-label">Note (optional)</label>
+                                        <textarea
+                                            class="form-control"
+                                            id="editTransactionNote"
+                                            x-model="purchaseEdit.note"
+                                            rows="2"
+                                            placeholder="Example: Bought extra shares after cash deposit"
+                                        ></textarea>
+                                    </div>
+                                    <div class="col-12" x-show="purchaseEdit.type === 'SPLIT' && getSplitPreview()">
+                                        <div class="alert alert-secondary mb-0">
+                                            <div class="small text-muted">Split Preview</div>
+                                            <div>
+                                                Applying 
+                                                <strong x-text="(getSplitPreview()?.numerator || '?') + ':' + (getSplitPreview()?.denominator || '?')"></strong>
+                                                <span x-show="getSplitPreview()?.direction === 'forward'" class="text-success">(forward split)</span>
+                                                <span x-show="getSplitPreview()?.direction === 'reverse'" class="text-danger">(reverse split)</span>
+                                                <span x-show="getSplitPreview()?.direction === 'neutral'" class="text-muted">(no quantity change)</span>
+                                            </div>
+                                            <div>
+                                                Current Shares: 
+                                                <strong x-text="formatQuantity(getSplitPreview()?.currentQty || 0)"></strong>
+                                            </div>
+                                            <div>
+                                                Post-Split Shares:
+                                                <strong x-text="formatQuantity(getSplitPreview()?.postSplitQty || 0)"></strong>
+                                            </div>
+                                            <div x-show="!(getSplitPreview()?.keepFractional ?? true)">
+                                                Fractional Remainder:
+                                                <strong x-text="formatQuantity(getSplitPreview()?.fractionalRemainder || 0)"></strong>
+                                            </div>
+                                            <div x-show="!(getSplitPreview()?.keepFractional ?? true) && getSplitPreview()?.estimatedCashInLieuProceeds !== null">
+                                                Estimated Cash-in-Lieu:
+                                                <strong x-text="formatCurrency(getSplitPreview()?.estimatedCashInLieuProceeds)"></strong>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                                 <div class="mt-3">
                                     <button type="submit" class="btn btn-primary" :disabled="purchaseLoading">
                                         <span x-show="purchaseLoading" class="spinner-border spinner-border-sm me-1"></span>
-                                        Save Purchase Info
+                                        Add Event
                                     </button>
                                 </div>
                             </form>
@@ -942,6 +1184,23 @@
                                 <i class="bi bi-check-circle"></i> <span x-text="syncStatusMessage"></span>
                             </div>
 
+                            <!-- Data Migration Status -->
+                            <div class="alert mt-3 mb-0" :class="migrationStatus.migrated ? 'alert-info' : 'alert-secondary'">
+                                <h6 class="alert-heading mb-1"><i class="bi bi-arrow-repeat"></i> Local Data Migration</h6>
+                                <div x-show="migrationStatus.migrated">
+                                    <span>
+                                        This copy has been migrated to transaction-based holdings.
+                                        Converted records: <strong x-text="migrationStatus.migratedCount"></strong>
+                                    </span>
+                                    <div class="small text-muted mt-1" x-show="migrationStatus.migratedAt">
+                                        Migrated <span x-text="new Date(migrationStatus.migratedAt).toLocaleString()"></span>
+                                    </div>
+                                </div>
+                                <div x-show="!migrationStatus.migrated" class="small">
+                                    Migration has not run yet for this local copy.
+                                </div>
+                            </div>
+
                             <!-- Reset Sync State (for troubleshooting) -->
                             <div class="mt-3" x-show="syncConnected">
                                 <button 
@@ -1073,6 +1332,13 @@
                                                 <h6 class="mb-0" x-text="group.name"></h6>
                                                 <small class="text-muted" x-text="'Created ' + formatDate(group.created_at)"></small>
                                             </div>
+                                            <button 
+                                                class="btn btn-sm btn-outline-primary me-2"
+                                                @click="promptRenameGroup(group)"
+                                                title="Rename group"
+                                            >
+                                                <i class="bi bi-pencil"></i>
+                                            </button>
                                             <button 
                                                 class="btn btn-sm btn-outline-danger"
                                                 @click="deleteGroup(group.id)"
@@ -1359,6 +1625,14 @@
                                         <i class="bi bi-building"></i> 
                                         Import SEC Tickers
                                     </button>
+                                        <button 
+                                            class="btn btn-outline-primary"
+                                            @click="importEtfTickers()"
+                                            :disabled="stockDataImporting"
+                                        >
+                                            <i class="bi bi-bar-chart-steps"></i> 
+                                            Import ETF Data
+                                        </button>
                                     <button 
                                         class="btn btn-outline-danger"
                                         @click="clearStockData()"
@@ -1369,11 +1643,84 @@
                                         Clear Stock Data
                                     </button>
                                 </div>
+
+                                <div class="card border-light-subtle bg-light mt-3">
+                                    <div class="card-body">
+                                        <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+                                            <h6 class="mb-0">ETF API</h6>
+                                            <span class="badge text-bg-secondary">Optional</span>
+                                        </div>
+                                        <p class="text-muted small mb-3">
+                                            Add an API key for fuller ETF coverage in Add Security. Keys are stored per provider and synced when cloud sync is enabled.
+                                        </p>
+                                        <p class="small mb-3" x-show="etfApiProvider === 'alphavantage'">
+                                            <a href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener noreferrer">
+                                                Get a free API key from Alpha Vantage
+                                            </a>
+                                        </p>
+                                        <p class="small mb-3" x-show="etfApiProvider === 'fmp'">
+                                            <a href="https://site.financialmodelingprep.com/developer/docs/pricing" target="_blank" rel="noopener noreferrer">
+                                                Get API key and plan details from Financial Modeling Prep
+                                            </a>
+                                        </p>
+                                        <div class="row g-2 align-items-end">
+                                            <div class="col-12 col-md-4">
+                                                <label class="form-label small mb-1">Provider</label>
+                                                <select class="form-select" x-model="etfApiProvider">
+                                                    <option value="alphavantage">Alpha Vantage (Free Key Friendly)</option>
+                                                    <option value="fmp">Financial Modeling Prep</option>
+                                                </select>
+                                            </div>
+                                            <div class="col-12 col-md-8">
+                                                <label class="form-label small mb-1">API Key</label>
+                                                <input
+                                                    type="password"
+                                                    class="form-control"
+                                                    x-model="etfApiKeyAlpha"
+                                                    x-show="etfApiProvider === 'alphavantage'"
+                                                    placeholder="Enter Alpha Vantage API key"
+                                                    autocomplete="off"
+                                                >
+                                                <input
+                                                    type="password"
+                                                    class="form-control"
+                                                    x-model="etfApiKeyFmp"
+                                                    x-show="etfApiProvider === 'fmp'"
+                                                    placeholder="Enter FMP API key"
+                                                    autocomplete="off"
+                                                >
+                                            </div>
+                                        </div>
+                                        <div class="d-flex gap-2 flex-wrap mt-3">
+                                            <button
+                                                class="btn btn-outline-primary"
+                                                @click="saveEtfApiSettings()"
+                                                :disabled="stockDataImporting"
+                                            >
+                                                <i class="bi bi-key"></i>
+                                                Save ETF API Key
+                                            </button>
+                                            <button
+                                                class="btn btn-outline-secondary"
+                                                @click="clearEtfApiSettings()"
+                                                :disabled="stockDataImporting || (etfApiProvider === 'fmp' ? !etfApiKeyFmp : !etfApiKeyAlpha)"
+                                            >
+                                                Clear Key
+                                            </button>
+                                            <span class="text-success small align-self-center" x-show="etfApiSettingsSaved">
+                                                Settings saved
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
                                 
                                 <p class="text-muted small mt-2">
                                     <strong>Recommended:</strong> Import JNewman first (includes prices, volumes, sectors), then SEC to add missing companies.<br>
                                     <strong>JNewman:</strong> <a href="https://github.com/JNewman-cell/Improved-US-Stock-Symbols" target="_blank">~6,400 stocks with daily pricing data</a> - updates existing records<br>
                                     <strong>SEC:</strong> Official company tickers from SEC.gov (~10,500 companies) - only adds new tickers
+                                </p>
+                                <p class="text-muted small mt-1">
+                                    <strong>ETF Data:</strong> Import ETF Data runs entirely in your browser. Alpha Vantage is recommended for free-key ETF list imports; FMP may require a paid plan for full ETF-list endpoints.
                                 </p>
                             </div>
                             
@@ -1430,21 +1777,23 @@
                             <div class="alert alert-info" x-show="showImportInfo" x-transition>
                                 <i class="bi bi-info-circle"></i>
                                 <strong>Broker CSV:</strong> Export your positions from your broker as a CSV file. The app will extract symbol, name, quantity, and purchase price.
+                                    <br><strong>Charles Schwaf Lot Detail:</strong> Import lot detail for one security at a time and replace that security's transaction lots with the file rows.
                                 <br><strong>TickerNotes Backup:</strong> Restore a complete backup including all securities, notes, and groups.
                             </div>
                             
                             <div x-show="!csvImporting">
                                 <div class="mb-3">
                                     <label class="form-label fw-bold">Select Format</label>
-                                    <select class="form-select" x-model="csvBrokerFormat">
+                                    <select class="form-select" x-model="csvBrokerFormat" @change="onImportFormatChange()">
                                         <option value="tickernotes">TickerNotes Backup (.json)</option>
-                                        <option value="schwab">Charles Schwab (.csv)</option>
+                                        <option value="schwab">Charles Schwab Positions (.csv)</option>
+                                        <option value="schwab-lots">Charles Schwaf Lot Detail (.csv)</option>
                                         <option value="robinhood">Robinhood (.pdf)</option>
                                         <option value="generic">Generic CSV (.csv)</option>
                                     </select>
                                 </div>
                                 
-                                <div class="mb-3" x-show="csvBrokerFormat !== 'tickernotes'">
+                                <div class="mb-3" x-show="csvBrokerFormat !== 'tickernotes' && csvBrokerFormat !== 'schwab-lots'">
                                     <label class="form-label fw-bold">Assign to Group (Optional)</label>
                                     <select class="form-select" x-model="csvImportGroupId">
                                         <option value="">No Group</option>
@@ -1457,20 +1806,42 @@
                                         <a href="#" @click.prevent="settingsTab = 'groups'" class="text-decoration-none">Create a new group</a> if needed.
                                     </small>
                                 </div>
+
+                                <div class="alert alert-secondary" x-show="csvBrokerFormat === 'schwab-lots'">
+                                    <strong>Lot Import Mode:</strong> This mode updates transactions for one existing security and does not use group assignment or "skip existing securities" settings.
+                                </div>
+
+                                <div class="mb-3" x-show="csvBrokerFormat === 'schwab-lots'">
+                                    <label class="form-label fw-bold">Match Lots to Account/Group (Recommended)</label>
+                                    <select class="form-select" x-model="csvLotMatchGroupId" @change="rematchLotBatchTargets()">
+                                        <option value="">Auto-match by symbol (only if unique)</option>
+                                        <option value="no-group">No Group</option>
+                                        <template x-for="group in groups" :key="group.id">
+                                            <option :value="group.id" x-text="group.name"></option>
+                                        </template>
+                                    </select>
+                                    <small class="text-muted">Use this when you hold the same symbol in multiple accounts (e.g., BAC in Schwab and Robinhood).</small>
+                                </div>
                                 
                                 <div class="mb-3">
                                     <label class="form-label fw-bold">Choose File</label>
                                     <input 
+                                        id="importFileInput"
                                         type="file" 
                                         class="form-control" 
                                         :accept="csvBrokerFormat === 'tickernotes' ? '.json' : (csvBrokerFormat === 'robinhood' ? '.pdf' : '.csv')"
+                                        :multiple="csvBrokerFormat === 'schwab-lots'"
                                         @change="csvBrokerFormat === 'tickernotes' ? handleJsonFileSelect($event) : (csvBrokerFormat === 'robinhood' ? handlePdfFileSelect($event) : handleCsvFileSelect($event))"
                                     >
                                 </div>
                                 
                                 <div x-show="csvImportPreview.length > 0 || importJsonPreview" class="mb-3">
                                     <div x-show="csvImportPreview.length > 0">
-                                        <h6>Preview (<span x-text="csvImportPreview.length"></span> securities found)</h6>
+                                        <h6>
+                                            <span x-show="csvBrokerFormat !== 'schwab-lots'">Preview (<span x-text="csvImportPreview.length"></span> securities found)</span>
+                                            <span x-show="csvBrokerFormat === 'schwab-lots' && csvLotBatchPreview.length <= 1">Preview (<span x-text="csvImportPreview.length"></span> lots found for <strong x-text="csvLotSymbolDetected || 'unknown symbol'"></strong>)</span>
+                                            <span x-show="csvBrokerFormat === 'schwab-lots' && csvLotBatchPreview.length > 1">Preview (<span x-text="csvImportPreview.length"></span> total lots across <span x-text="csvLotBatchPreview.length"></span> files)</span>
+                                        </h6>
                                         <div class="alert alert-secondary" style="max-height: 200px; overflow-y: auto;">
                                             <ul class="list-unstyled mb-0">
                                                 <template x-for="security in csvImportPreview.slice(0, 10)" :key="security.symbol">
@@ -1478,6 +1849,12 @@
                                                         <strong x-text="security.symbol"></strong> - <span x-text="security.name"></span>
                                                         <span class="text-muted small" x-show="security.quantity">
                                                             (<span x-text="security.quantity"></span> shares)
+                                                        </span>
+                                                        <span class="text-muted small" x-show="security.lot_open_date">
+                                                            • Opened <span x-text="security.lot_open_date"></span>
+                                                        </span>
+                                                        <span class="text-muted small" x-show="security.purchase_price">
+                                                            • Cost/Share <span x-text="formatCurrency(security.purchase_price, 4)"></span>
                                                         </span>
                                                     </li>
                                                 </template>
@@ -1497,7 +1874,7 @@
                                         </ul>
                                     </div>
                                     
-                                    <div class="form-check mb-3" x-show="csvImportPreview.length > 0">
+                                    <div class="form-check mb-3" x-show="csvImportPreview.length > 0 && csvBrokerFormat !== 'schwab-lots'">
                                         <input 
                                             class="form-check-input" 
                                             type="checkbox" 
@@ -1507,6 +1884,73 @@
                                         <label class="form-check-label" for="csvSkipExisting">
                                             Skip securities that already exist
                                         </label>
+                                    </div>
+
+                                    <div class="alert alert-danger mb-3" x-show="csvBrokerFormat === 'schwab-lots' && csvLotAmbiguousSymbols.length > 0">
+                                        <strong><i class="bi bi-exclamation-triangle-fill"></i> Duplicate symbol across accounts detected</strong>
+                                        <p class="small mb-1 mt-1">The following symbols exist in multiple groups in your securities list. Use per-file matching below to route each file to the correct account, or the wrong security's transactions may be overwritten.</p>
+                                        <ul class="mb-0 small">
+                                            <template x-for="item in csvLotAmbiguousSymbols" :key="item.symbol">
+                                                <li><strong x-text="item.symbol"></strong> found in: <span x-text="item.groups.join(', ')"></span></li>
+                                            </template>
+                                        </ul>
+                                    </div>
+
+                                    <div class="alert alert-warning mb-3" x-show="csvBrokerFormat === 'schwab-lots' && csvLotBatchPreview.length > 0">
+                                        <strong>Batch Lot Match Status</strong>
+                                        <div class="small mb-2">Valid files: <span x-text="csvLotBatchPreview.filter(f => f.targetSecurityId).length"></span> / <span x-text="csvLotBatchPreview.length"></span></div>
+
+                                        <div x-show="csvLotBatchPreview.length > 1" class="d-flex align-items-center gap-2 mb-2 flex-wrap">
+                                            <span class="small fw-semibold">Set all rows to:</span>
+                                            <select class="form-select form-select-sm" style="width: auto;" @change="setAllLotMatchGroup($event.target.value)">
+                                                <option value="">— choose —</option>
+                                                <option value="__GLOBAL__">Use global filter</option>
+                                                <option value="">Auto (symbol only)</option>
+                                                <option value="no-group">No Group</option>
+                                                <template x-for="group in groups" :key="group.id">
+                                                    <option :value="group.id" x-text="group.name"></option>
+                                                </template>
+                                            </select>
+                                        </div>
+
+                                        <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
+                                            <table class="table table-sm mb-0">
+                                                <thead>
+                                                    <tr>
+                                                        <th>File</th>
+                                                        <th>Symbol</th>
+                                                        <th class="text-end">Lots</th>
+                                                        <th>Per-file Match</th>
+                                                        <th>Target Security</th>
+                                                        <th>Status</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <template x-for="entry in csvLotBatchPreview" :key="entry.fileName + entry.symbol">
+                                                        <tr>
+                                                            <td class="small" x-text="entry.fileName"></td>
+                                                            <td x-text="entry.symbol"></td>
+                                                            <td class="text-end" x-text="entry.lotCount"></td>
+                                                            <td>
+                                                                <select class="form-select form-select-sm" x-model="entry.matchGroupId" @change="rematchLotBatchTargets()" :disabled="entry.duplicateSymbolInBatch">
+                                                                    <option value="__GLOBAL__">Use global filter</option>
+                                                                    <option value="">Auto (symbol only)</option>
+                                                                    <option value="no-group">No Group</option>
+                                                                    <template x-for="group in groups" :key="group.id">
+                                                                        <option :value="group.id" x-text="group.name"></option>
+                                                                    </template>
+                                                                </select>
+                                                            </td>
+                                                            <td class="small" x-text="entry.targetSecurityName || '-' "></td>
+                                                            <td>
+                                                                <span x-show="entry.targetSecurityId" class="text-success small">Ready</span>
+                                                                <span x-show="!entry.targetSecurityId" class="text-danger small" x-text="entry.matchError"></span>
+                                                            </td>
+                                                        </tr>
+                                                    </template>
+                                                </tbody>
+                                            </table>
+                                        </div>
                                     </div>
                                     
                                     <div class="form-check mb-3" x-show="csvImportPreview.length > 0 && csvBrokerFormat === 'robinhood' && pdfStatementDate">
@@ -1525,9 +1969,12 @@
                                     <button 
                                         class="btn btn-primary"
                                         x-show="csvImportPreview.length > 0"
+                                        :disabled="csvBrokerFormat === 'schwab-lots' && csvLotBatchPreview.filter(f => f.targetSecurityId).length === 0"
                                         @click="startCsvImport()"
                                     >
-                                        <i class="bi bi-upload"></i> Import <span x-text="csvImportPreview.length"></span> Securities
+                                        <i class="bi bi-upload"></i>
+                                        <span x-show="csvBrokerFormat !== 'schwab-lots'">Import <span x-text="csvImportPreview.length"></span> Securities</span>
+                                        <span x-show="csvBrokerFormat === 'schwab-lots'">Import Lot Files (<span x-text="csvLotBatchPreview.filter(f => f.targetSecurityId).length"></span>)</span>
                                     </button>
                                     
                                     <button 
