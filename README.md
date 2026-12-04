@@ -121,9 +121,9 @@ Brokerage platforms like Schwab, Robinhood, and (your broker here) let you buy a
 4. Go to "Credentials" → "Create Credentials" → "OAuth client ID"
 5. Choose "Web application"
 6. Add your app URL to "Authorized JavaScript origins" (e.g., `http://localhost:8000`)
-7. Add redirect URI: `http://localhost:8000` (same as your app URL)
-8. Copy the Client ID
-9. Update `clientId` in [cloud-providers.js](public/assets/js/cloud-providers.js#L63)
+7. Copy the Client ID and update `clientId` in [cloud-providers.js](public/assets/js/cloud-providers.js#L63)
+
+The browser uses Google Identity Services to obtain short-lived access tokens; it does not use a client secret or refresh token. Users must reconnect with the same Google account when access expires. Local changes remain available until syncing resumes.
 
 **What Gets Synced:**
 - Two files stored in your Google Drive's hidden `appDataFolder`:

@@ -374,6 +374,9 @@ class SyncService {
                 
             } catch (error) {
                 console.error(`Append attempt ${attempts} failed:`, error);
+                if (error.message && error.message.includes('REAUTH_REQUIRED')) {
+                    throw error;
+                }
                 
                 if (attempts >= maxRetries) {
                     throw new Error(`Failed to append after ${maxRetries} retries: ${error.message}`);

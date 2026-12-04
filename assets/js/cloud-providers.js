@@ -62,214 +62,72 @@ class GoogleDriveProvider extends CloudProvider {
         
         // Google OAuth config
         this.clientId = '885246146260-2s8fejd78m2gkl0g18lnuiukk0pq5411.apps.googleusercontent.com';
-        this.redirectUri = window.location.origin + '/';
         this.scope = 'https://www.googleapis.com/auth/drive.appdata';
         
-        // Token refresh tracking
         this.tokenExpiresAt = null;
-        this.refreshToken = null;
     }
     
     async ensureValidToken() {
-        // Check if token is expired or about to expire (within 5 minutes)
-        const now = Date.now();
-        if (this.tokenExpiresAt && now >= (this.tokenExpiresAt - 5 * 60 * 1000)) {
-            console.log('[OAuth] Token expired or expiring soon, refreshing...');
-            await this.refreshAccessToken();
-        } else if (!this.tokenExpiresAt || this.tokenExpiresAt === 0) {
-            // If we don't have an expiration time, try to refresh anyway to be safe
-            console.log('[OAuth] No token expiration time found, attempting refresh to be safe...');
-            await this.refreshAccessToken();
-        } else {
-            const minutesUntilExpiry = Math.floor((this.tokenExpiresAt - now) / (60 * 1000));
-            console.log(`[OAuth] Token valid for ${minutesUntilExpiry} more minutes`);
+        if (!this.accessToken || !Number.isFinite(this.tokenExpiresAt) ||
+            Date.now() >= this.tokenExpiresAt - 5 * 60 * 1000) {
+            throw new Error('REAUTH_REQUIRED: Please reconnect to Google Drive');
         }
     }
-    
-    async refreshAccessToken() {
-        try {
-            const refreshToken = this.refreshToken || localStorage.getItem('google_refresh_token');
-            if (!refreshToken) {
-                throw new Error('No refresh token available');
-            }
-            
-            console.log('[OAuth] Refreshing access token...');
-            const response = await fetch('https://oauth2.googleapis.com/token', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({
-                    client_id: this.clientId,
-                    refresh_token: refreshToken,
-                    grant_type: 'refresh_token'
-                })
-            });
-            
-            const data = await response.json();
-            
-            if (!response.ok) {
-                console.error('[OAuth] Token refresh failed:', data);
-                
-                // If refresh token is invalid, clear auth and require re-login
-                if (data.error === 'invalid_grant') {
-                    console.warn('[OAuth] Refresh token invalid - clearing auth');
-                    this.disconnect();
-                    throw new Error('REAUTH_REQUIRED: Please reconnect to Google Drive');
-                }
-                
-                throw new Error(data.error_description || data.error || 'Failed to refresh token');
-            }
-            
-            // Update tokens
-            this.accessToken = data.access_token;
-            this.tokenExpiresAt = Date.now() + (data.expires_in * 1000);
-            
-            // Save to localStorage and IndexedDB
-            if (data.access_token) {
-                localStorage.setItem('google_access_token', data.access_token);
-            }
-            
-            const db = await openDB();
-            const tx = db.transaction(['sync_metadata'], 'readwrite');
-            const store = tx.objectStore('sync_metadata');
-            
-            const authData = await new Promise((resolve, reject) => {
-                const request = store.get('google_drive_auth');
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            
-            if (authData && authData.refresh_token) {
-                // Only update if we have valid data
-                authData.access_token = data.access_token;
-                authData.expires_at = this.tokenExpiresAt;
-                await new Promise((resolve, reject) => {
-                    const request = store.put(authData);
-                    request.onsuccess = () => resolve();
-                    request.onerror = () => reject(request.error);
-                });
-                console.log('[OAuth] Token refreshed and saved to IndexedDB');
-            } else {
-                console.warn('[OAuth] Could not update IndexedDB - no existing auth data found');
-            }
-            
-            console.log('[OAuth] Token refreshed successfully');
-            return true;
-        } catch (error) {
-            console.error('[OAuth] Failed to refresh token:', error);
-            throw error;
+
+    async driveFetch(url, options) {
+        await this.ensureValidToken();
+        const response = await fetch(url, options);
+        if (response.status === 401) {
+            throw new Error('REAUTH_REQUIRED: Please reconnect to Google Drive');
         }
+        return response;
     }
     
     async authenticate() {
-        try {
-            // OAuth 2.0 PKCE flow
-            const codeVerifier = this.generateCodeVerifier();
-            const codeChallenge = await this.generateCodeChallenge(codeVerifier);
-            
-            // Store verifier for later
-            localStorage.setItem('google_code_verifier', codeVerifier);
-            
-            // Build authorization URL
-            const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-            authUrl.searchParams.set('client_id', this.clientId);
-            authUrl.searchParams.set('redirect_uri', this.redirectUri);
-            authUrl.searchParams.set('response_type', 'code');
-            authUrl.searchParams.set('scope', this.scope);
-            authUrl.searchParams.set('code_challenge', codeChallenge);
-            authUrl.searchParams.set('code_challenge_method', 'S256');
-            authUrl.searchParams.set('access_type', 'offline'); // Required to get refresh token
-            authUrl.searchParams.set('prompt', 'consent'); // Force consent screen to get new refresh token
-            
-            // Redirect to Google OAuth
-            window.location.href = authUrl.toString();
-        } catch (error) {
-            console.error('Google Drive authentication failed:', error);
-            throw error;
+        if (!window.google?.accounts?.oauth2) {
+            throw new Error('Google authorization is unavailable. Check your connection and try again.');
         }
-    }
-    
-    async handleCallback(code) {
-        try {
-            const codeVerifier = localStorage.getItem('google_code_verifier');
-            if (!codeVerifier) {
-                throw new Error('Code verifier not found');
-            }
-            
-            // Exchange code for token
-            const response = await fetch('https://oauth2.googleapis.com/token', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({
-                    client_id: this.clientId,
-                    code: code,
-                    code_verifier: codeVerifier,
-                    grant_type: 'authorization_code',
-                    redirect_uri: this.redirectUri
-                })
+
+        const oauth = window.google.accounts.oauth2;
+        const response = await new Promise((resolve, reject) => {
+            const client = oauth.initTokenClient({
+                client_id: this.clientId,
+                scope: this.scope,
+                callback: result => {
+                    if (result.error) {
+                        reject(new Error(result.error_description || result.error));
+                    } else if (!result.access_token || !Number.isFinite(Number(result.expires_in)) ||
+                        Number(result.expires_in) <= 0 || !oauth.hasGrantedAllScopes(result, this.scope)) {
+                        reject(new Error('Google Drive access was not granted or the token was invalid.'));
+                    } else {
+                        resolve(result);
+                    }
+                },
+                error_callback: error => reject(new Error(
+                    error.type === 'popup_closed' ? 'Google authorization was closed.' :
+                    error.type === 'popup_failed_to_open' ? 'Google authorization popup could not open. Check your popup settings.' :
+                    'Google authorization failed: ' + error.type
+                ))
             });
-            
-            const data = await response.json();
-            
-            console.log('[OAuth] Token exchange response:', {
-                ok: response.ok,
-                status: response.status,
-                has_access_token: !!data.access_token,
-                has_refresh_token: !!data.refresh_token,
-                has_expires_in: !!data.expires_in,
-                error: data.error,
-                full_response: data
-            });
-            
-            if (!response.ok) {
-                throw new Error(data.error_description || 'Failed to get access token');
-            }
-            
-            const expiresAt = Date.now() + (data.expires_in * 1000);
-            
-            this.accessToken = data.access_token;
-            this.refreshToken = data.refresh_token;
-            this.tokenExpiresAt = expiresAt;
-            
-            if (data.access_token) {
-                localStorage.setItem('google_access_token', data.access_token);
-            }
-            if (data.refresh_token) {
-                localStorage.setItem('google_refresh_token', data.refresh_token);
-            }
-            localStorage.removeItem('google_code_verifier');
-            
-            // Save to IndexedDB sync_metadata
-            if (data.access_token && data.refresh_token) {
-                const db = await openDB();
-                const tx = db.transaction(['sync_metadata'], 'readwrite');
-                const store = tx.objectStore('sync_metadata');
-                await new Promise((resolve, reject) => {
-                    const request = store.put({
-                        key: 'google_drive_auth',
-                        access_token: data.access_token,
-                        refresh_token: data.refresh_token,
-                        expires_at: expiresAt
-                    });
-                    request.onsuccess = () => resolve();
-                    request.onerror = () => reject(request.error);
-                });
-                console.log('[OAuth] Auth data saved to IndexedDB');
-            } else {
-                console.error('[OAuth] Cannot save auth data - missing tokens');
-                throw new Error('Missing access_token or refresh_token');
-            }
-            
-            console.log('[OAuth] Tokens saved, validating and initializing...');
-            // Validate token first (should be fresh but good practice)
-            await this.ensureValidToken();
-            // Now initialize app data folder
-            await this.initializeAppFolder();
-            
-            return true;
-        } catch (error) {
-            console.error('Failed to handle Google OAuth callback:', error);
-            throw error;
-        }
+            client.requestAccessToken();
+        });
+
+        const authData = {
+            key: 'google_drive_auth',
+            access_token: response.access_token,
+            expires_at: Date.now() + Number(response.expires_in) * 1000
+        };
+        const db = await openDB();
+        const tx = db.transaction(['sync_metadata'], 'readwrite');
+        const store = tx.objectStore('sync_metadata');
+        await new Promise((resolve, reject) => {
+            const request = store.put(authData);
+            request.onsuccess = () => resolve();
+            request.onerror = () => reject(request.error);
+        });
+        await this.setAuth(authData);
+        await this.ensureValidToken();
+        await this.initializeAppFolder();
     }
     
     async initializeAppFolder() {
@@ -289,13 +147,16 @@ class GoogleDriveProvider extends CloudProvider {
     async findOrCreateFile(filename) {
         try {
             // Search in appDataFolder
-            const searchResponse = await fetch(
+            const searchResponse = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files?q=name='${filename}' and 'appDataFolder' in parents&spaces=appDataFolder`,
                 {
                     headers: { 'Authorization': `Bearer ${this.accessToken}` }
                 }
             );
             
+            if (!searchResponse.ok) {
+                throw new Error('Failed to search Google Drive: ' + searchResponse.status);
+            }
             const searchData = await searchResponse.json();
             
             if (searchData.files && searchData.files.length > 0) {
@@ -308,7 +169,7 @@ class GoogleDriveProvider extends CloudProvider {
                 parents: ['appDataFolder']
             };
             
-            const createResponse = await fetch(
+            const createResponse = await this.driveFetch(
                 'https://www.googleapis.com/drive/v3/files',
                 {
                     method: 'POST',
@@ -320,7 +181,13 @@ class GoogleDriveProvider extends CloudProvider {
                 }
             );
             
+            if (!createResponse.ok) {
+                throw new Error('Failed to create Google Drive file: ' + createResponse.status);
+            }
             const createData = await createResponse.json();
+            if (!createData.id) {
+                throw new Error('Google Drive did not return a file ID');
+            }
             return createData.id;
         } catch (error) {
             console.error('Failed to find or create file:', error);
@@ -329,44 +196,25 @@ class GoogleDriveProvider extends CloudProvider {
     }
     
     isAuthenticated() {
-        // Check for both access token and refresh token
-        const token = localStorage.getItem('google_access_token');
-        const refreshToken = localStorage.getItem('google_refresh_token');
-        
-        if (token && refreshToken) {
-            this.accessToken = token;
-            this.refreshToken = refreshToken;
-            return true;
-        }
-        return false;
+        return !!this.accessToken;
     }
     
     async setAuth(authData) {
         this.accessToken = authData.access_token;
-        this.refreshToken = authData.refresh_token;
         this.tokenExpiresAt = authData.expires_at;
-        
-        console.log('[OAuth] Setting auth tokens, expires_at:', new Date(authData.expires_at || 0).toLocaleString());
-        
         if (authData.access_token) {
             localStorage.setItem('google_access_token', authData.access_token);
         }
-        if (authData.refresh_token) {
-            this.refreshToken = authData.refresh_token;
-            localStorage.setItem('google_refresh_token', authData.refresh_token);
-        }
-        
-        // Note: We don't call initializeAppFolder here anymore
-        // The caller should explicitly call ensureValidToken() which will trigger
-        // initializeAppFolder if needed, after validating/refreshing the token
+        localStorage.removeItem('google_refresh_token');
+        localStorage.removeItem('google_code_verifier');
     }
     
     async disconnect() {
         this.accessToken = null;
-        this.refreshToken = null;
         this.tokenExpiresAt = null;
         localStorage.removeItem('google_access_token');
         localStorage.removeItem('google_refresh_token');
+        localStorage.removeItem('google_code_verifier');
         
         // Clear from IndexedDB
         try {
@@ -381,6 +229,7 @@ class GoogleDriveProvider extends CloudProvider {
             console.log('[OAuth] Disconnected and cleared auth data');
         } catch (error) {
             console.error('[OAuth] Error clearing auth data:', error);
+            throw error;
         }
     }
     
@@ -400,7 +249,7 @@ class GoogleDriveProvider extends CloudProvider {
             
             console.log('[Nuclear Clean] Deleting runlog file:', this.runlogFileId);
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files/${this.runlogFileId}`,
                 {
                     method: 'DELETE',
@@ -439,7 +288,7 @@ class GoogleDriveProvider extends CloudProvider {
             
             console.log('[Nuclear Clean] Deleting snapshot file:', this.snapshotFileId);
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files/${this.snapshotFileId}`,
                 {
                     method: 'DELETE',
@@ -471,7 +320,7 @@ class GoogleDriveProvider extends CloudProvider {
             }
             
             console.log('[GoogleDrive] Downloading snapshot...');
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files/${this.snapshotFileId}?alt=media`,
                 {
                     headers: { 'Authorization': `Bearer ${this.accessToken}` }
@@ -498,7 +347,7 @@ class GoogleDriveProvider extends CloudProvider {
                 await this.initializeAppFolder();
             }
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/upload/drive/v3/files/${this.snapshotFileId}?uploadType=media`,
                 {
                     method: 'PATCH',
@@ -529,7 +378,7 @@ class GoogleDriveProvider extends CloudProvider {
                 await this.initializeAppFolder();
             }
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files/${this.runlogFileId}?alt=media`,
                 {
                     headers: { 'Authorization': `Bearer ${this.accessToken}` }
@@ -553,11 +402,12 @@ class GoogleDriveProvider extends CloudProvider {
     
     async downloadRunlogWithVersion() {
         try {
+            await this.ensureValidToken();
             if (!this.runlogFileId) {
                 await this.initializeAppFolder();
             }
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/drive/v3/files/${this.runlogFileId}?alt=media`,
                 {
                     headers: { 'Authorization': `Bearer ${this.accessToken}` }
@@ -583,6 +433,7 @@ class GoogleDriveProvider extends CloudProvider {
     
     async uploadRunlogIfVersionMatches(content, expectedVersion) {
         try {
+            await this.ensureValidToken();
             if (!this.runlogFileId) {
                 await this.initializeAppFolder();
             }
@@ -597,7 +448,7 @@ class GoogleDriveProvider extends CloudProvider {
                 headers['If-Match'] = expectedVersion;
             }
             
-            const response = await fetch(
+            const response = await this.driveFetch(
                 `https://www.googleapis.com/upload/drive/v3/files/${this.runlogFileId}?uploadType=media`,
                 {
                     method: 'PATCH',
@@ -642,24 +493,6 @@ class GoogleDriveProvider extends CloudProvider {
         return operations;
     }
     
-    generateCodeVerifier() {
-        const array = new Uint8Array(32);
-        crypto.getRandomValues(array);
-        return btoa(String.fromCharCode(...array))
-            .replace(/\+/g, '-')
-            .replace(/\//g, '_')
-            .replace(/=/g, '');
-    }
-    
-    async generateCodeChallenge(verifier) {
-        const encoder = new TextEncoder();
-        const data = encoder.encode(verifier);
-        const hash = await crypto.subtle.digest('SHA-256', data);
-        return btoa(String.fromCharCode(...new Uint8Array(hash)))
-            .replace(/\+/g, '-')
-            .replace(/\//g, '_')
-            .replace(/=/g, '');
-    }
 }
 
 /**

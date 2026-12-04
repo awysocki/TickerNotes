@@ -100,6 +100,7 @@ function appData() {
         
         // Sync status message
         syncStatusMessage: null,
+        syncNeedsReconnect: false,
         migrationNotice: null,
         migrationStatus: {
             migrated: false,
@@ -187,6 +188,7 @@ function appData() {
         runlogCount: 0, // Total operations in cloud runlog
         cloudProvider: null,
         syncCheckInterval: null,
+        syncVisibilityHandler: null,
         syncCheckMinutes: 15, // User-configurable: how often to check for remote updates
         
         // Helper function to format currency with commas
@@ -279,17 +281,14 @@ function appData() {
             // Check for app updates
             this.checkForUpdates();
             
-            // Check for OAuth callback (before checking sync status)
-            await this.handleOAuthCallback();
-            
             // Check stock data status
             await this.checkStockDataStatus();
             
             // Check sync status
             await this.checkSyncStatus();
             
-            // Auto-sync on app load (if connected and not just finished OAuth callback)
-            if (this.syncConnected && !window.location.search.includes('code=')) {
+            // Auto-sync on app load if connected
+            if (this.syncConnected) {
                 console.log('[Sync] Auto-syncing on app load...');
                 try {
                     await this.manualSync();
@@ -2194,6 +2193,10 @@ function appData() {
                     this.pinAttempts = 0;
                     // Now load the app
                     this.currentView = 'securities';
+                    await this.checkSyncStatus();
+                    if (this.syncConnected) {
+                        await this.manualSync();
+                    }
                     await this.loadSecurities();
                 } else {
                     // PIN is incorrect
@@ -4234,30 +4237,17 @@ function appData() {
         
         async connectGoogleDrive() {
             try {
-                // Initialize provider if not already
                 if (!this.cloudProvider) {
                     this.cloudProvider = new GoogleDriveProvider();
                 }
                 
-                // Start OAuth flow
                 await this.cloudProvider.authenticate();
-                
-                // Check if we got an auth code (should be in URL after redirect)
-                const urlParams = new URLSearchParams(window.location.search);
-                if (urlParams.has('code')) {
-                    await this.cloudProvider.handleCallback();
-                    this.syncConnected = true;
-                    
-                    // Update pending operations count
-                    await this.updatePendingOperations();
-                    
-                    // Perform initial sync
-                    await this.manualSync();
-                    
-                    // Clean URL
-                    window.history.replaceState({}, document.title, window.location.pathname);
-                }
-                
+                this.syncConnected = true;
+                this.syncNeedsReconnect = false;
+                this.syncStatusMessage = null;
+                await this.updatePendingOperations();
+                this.startAutoSyncCheck();
+                await this.manualSync();
                 await appLog('info', 'Connected to Google Drive');
             } catch (error) {
                 console.error('Failed to connect Google Drive:', error);
@@ -4276,6 +4266,7 @@ function appData() {
                     await this.cloudProvider.disconnect();
                 }
                 this.syncConnected = false;
+                this.syncNeedsReconnect = false;
                 this.cloudProvider = null;
                 this.lastSyncTime = null;
                 this.pendingOperations = 0;
@@ -4483,14 +4474,14 @@ Do you want to continue?`;
                 // Handle re-authentication required
                 if (error.message && error.message.includes('REAUTH_REQUIRED')) {
                     this.syncConnected = false;
+                    this.syncNeedsReconnect = true;
                     this.cloudProvider = null;
                     this.runlogCount = 0;
-                    this.pendingOperations = 0;
                     this.stopAutoSyncCheck();
                     
                     this.syncStatusMessage = null;
                     
-                    alert('⚠️ Google Drive Authentication Expired\n\nYour Google Drive connection has expired or been revoked.\n\nPossible reasons:\n• Token not used for 6+ months\n• Google password changed\n• App permissions revoked\n\nPlease reconnect to Google Drive to continue syncing.');
+                    alert('Google Drive access has expired. Reconnect in Settings > Sync using the same Google account to continue syncing. Your local data is safe.');
                     
                     await appLog('warning', 'Google Drive auth expired - user disconnected', { error: error.message });
                 } else {
@@ -4557,12 +4548,16 @@ Do you want to continue?`;
             console.log(`[Sync] Auto-check started: checking every ${this.syncCheckMinutes} minute(s)`);
             
             // Also check when tab becomes visible
-            document.addEventListener('visibilitychange', async () => {
+            if (this.syncVisibilityHandler) {
+                document.removeEventListener('visibilitychange', this.syncVisibilityHandler);
+            }
+            this.syncVisibilityHandler = async () => {
                 if (!document.hidden && this.syncConnected && this.cloudProvider && !this.syncing) {
                     console.log('[Sync] Tab visible, checking for updates...');
                     await this.checkForRemoteUpdates();
                 }
-            });
+            };
+            document.addEventListener('visibilitychange', this.syncVisibilityHandler);
         },
         
         stopAutoSyncCheck() {
@@ -4570,6 +4565,10 @@ Do you want to continue?`;
                 clearInterval(this.syncCheckInterval);
                 this.syncCheckInterval = null;
                 console.log('[Sync] Auto-check stopped');
+            }
+            if (this.syncVisibilityHandler) {
+                document.removeEventListener('visibilitychange', this.syncVisibilityHandler);
+                this.syncVisibilityHandler = null;
             }
         },
         
@@ -4648,270 +4647,80 @@ Do you want to continue?`;
                 if (error.message && error.message.includes('REAUTH_REQUIRED')) {
                     console.warn('[Sync] Auth expired during background check - disconnecting');
                     this.syncConnected = false;
+                    this.syncNeedsReconnect = true;
                     this.cloudProvider = null;
                     this.runlogCount = 0;
-                    this.pendingOperations = 0;
                     this.stopAutoSyncCheck();
                     
                     await appLog('warning', 'Google Drive auth expired during background check', { error: error.message });
                     
-                    // Show user-friendly notification (not intrusive alert since this is background)
-                    this.syncStatusMessage = '⚠️ Authentication expired - please reconnect to Google Drive';
+                    this.syncStatusMessage = null;
                 }
                 // Other errors - silently ignore for background check
             }
         },
         
         async checkSyncStatus() {
-            // Check if we have a sync connection
             try {
-                console.log('[Sync] Checking sync status...');
-                
-                // First check localStorage (fastest)
-                const localToken = localStorage.getItem('google_access_token');
-                const localRefresh = localStorage.getItem('google_refresh_token');
-                
-                if (localToken && localRefresh) {
-                    console.log('[Sync] Found tokens in localStorage');
-                    
-                    // Get expires_at from IndexedDB
-                    const db = await openDB();
-                    const tx = db.transaction(['sync_metadata'], 'readonly');
-                    const store = tx.objectStore('sync_metadata');
-                    
-                    const authData = await new Promise((resolve, reject) => {
-                        const request = store.get('google_drive_auth');
-                        request.onsuccess = () => resolve(request.result);
-                        request.onerror = () => reject(request.error);
-                    });
-                    
-                    this.cloudProvider = new GoogleDriveProvider();
-                    
-                    try {
-                        await this.cloudProvider.setAuth({
-                            access_token: localToken,
-                            refresh_token: localRefresh,
-                            expires_at: authData?.expires_at || 0  // Pass expires_at if available
-                        });
-                        
-                        // Explicitly validate token and refresh if needed
-                        console.log('[Sync] Validating token freshness...');
-                        await this.cloudProvider.ensureValidToken();
-                        
-                        // Initialize app folder after token is validated
-                        console.log('[Sync] Initializing Google Drive app folder...');
-                        await this.cloudProvider.initializeAppFolder();
-                        
-                        this.syncConnected = true;
-                        console.log('[Sync] ✓ Connection restored and token validated');
-                    } catch (authError) {
-                        // If re-auth is required, clear connection status
-                        if (authError.message.includes('REAUTH_REQUIRED') || authError.message.includes('invalid_grant')) {
-                            console.warn('[Sync] Re-authentication required - tokens expired or revoked');
-                            this.syncConnected = false;
-                            this.cloudProvider = null;
-                            
-                            // Show user-friendly message  
-                            if (typeof window.showToast === 'function') {
-                                window.showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
-                            }
-                            return;
-                        }
-                        throw authError;
-                    }
-                    
-                    // Get last sync time from metadata object
-                    console.log('[Sync] Reading metadata for last sync time...');
-                    const tx2 = db.transaction(['sync_metadata'], 'readonly');
-                    const store2 = tx2.objectStore('sync_metadata');
-                    
-                    // Wrap in Promise since IndexedDB doesn't return promises
-                    const metadata = await new Promise((resolve, reject) => {
-                        const request = store2.get('metadata');
-                        request.onsuccess = () => resolve(request.result);
-                        request.onerror = () => reject(request.error);
-                    });
-                    
-                    console.log('[Sync] Metadata:', metadata);
-                    if (metadata && metadata.last_sync_timestamp) {
-                        this.lastSyncTime = new Date(metadata.last_sync_timestamp).toLocaleString();
-                        console.log('[Sync] Last sync time:', this.lastSyncTime);
-                    } else {
-                        console.log('[Sync] No last_sync_timestamp found in metadata');
-                    }
-                    
-                    await this.updatePendingOperations();
-                    
-                    // Start periodic sync checking
-                    this.startAutoSyncCheck();
-                    
-                    // Immediately fetch runlog count (don't wait for first timer tick)
-                    await this.checkForRemoteUpdates();
-                    return;
-                }
-                
-                // Fallback to IndexedDB
-                console.log('[Sync] Checking IndexedDB for tokens...');
                 const db = await openDB();
                 const tx = db.transaction(['sync_metadata'], 'readonly');
                 const store = tx.objectStore('sync_metadata');
-                
-                // Get authData and log WITH stack trace if it exists
                 const authData = await new Promise((resolve, reject) => {
                     const request = store.get('google_drive_auth');
                     request.onsuccess = () => resolve(request.result);
                     request.onerror = () => reject(request.error);
                 });
-                
-                console.log('[Sync] IndexedDB auth data:', authData ? 'found' : 'not found');
-                if (authData) {
-                    console.log('[Sync] Auth data details:', {
-                        has_access_token: !!authData.access_token,
-                        has_refresh_token: !!authData.refresh_token,
-                        access_token_length: authData.access_token?.length || 0,
-                        refresh_token_length: authData.refresh_token?.length || 0,
-                        expires_at: authData.expires_at,
-                        full_object: authData
-                    });
-                    console.trace('[Sync] Stack trace of where this is being read from');
-                }
-                
-                if (authData && authData.access_token && authData.refresh_token) {
-                    console.log('[Sync] Restoring tokens from IndexedDB to localStorage');
-                    this.cloudProvider = new GoogleDriveProvider();
-                    
-                    try {
-                        await this.cloudProvider.setAuth(authData);
-                        
-                        // Explicitly validate token and refresh if needed
-                        console.log('[Sync] Validating token freshness...');
-                        await this.cloudProvider.ensureValidToken();
-                        
-                        // Initialize app folder after token is validated
-                        console.log('[Sync] Initializing Google Drive app folder...');
-                        await this.cloudProvider.initializeAppFolder();
-                        
-                        this.syncConnected = true;
-                        console.log('[Sync] ✓ Connection restored and token validated');
-                    } catch (authError) {
-                        // If re-auth is required, clear connection status
-                        if (authError.message.includes('REAUTH_REQUIRED') || authError.message.includes('invalid_grant')) {
-                            console.warn('[Sync] Re-authentication required - tokens expired or revoked');
-                            this.syncConnected = false;
-                            this.cloudProvider = null;
-                            
-                            // Show user-friendly message
-                            if (typeof window.showToast === 'function') {
-                                window.showToast('Google Drive connection expired. Please reconnect in Settings > Sync.', 'warning');
-                            }
-                            return;
-                        }
-                        throw authError;
+                const hadLocalToken = !!localStorage.getItem('google_access_token') ||
+                    !!localStorage.getItem('google_refresh_token');
+                localStorage.removeItem('google_refresh_token');
+                localStorage.removeItem('google_code_verifier');
+
+                if (!authData) {
+                    if (hadLocalToken) {
+                        this.syncNeedsReconnect = true;
                     }
-                    
-                    // Get last sync time from metadata object (need new transaction after async setAuth)
-                    console.log('[Sync] Reading metadata for last sync time...');
-                    const db2 = await openDB();
-                    const tx2 = db2.transaction(['sync_metadata'], 'readonly');
-                    const store2 = tx2.objectStore('sync_metadata');
-                    
-                    // Wrap in Promise since IndexedDB doesn't return promises
-                    const metadata = await new Promise((resolve, reject) => {
-                        const request = store2.get('metadata');
-                        request.onsuccess = () => resolve(request.result);
+                    return;
+                }
+
+                if (authData.refresh_token) {
+                    delete authData.refresh_token;
+                    const writeTx = db.transaction(['sync_metadata'], 'readwrite');
+                    await new Promise((resolve, reject) => {
+                        const request = writeTx.objectStore('sync_metadata').put(authData);
+                        request.onsuccess = () => resolve();
                         request.onerror = () => reject(request.error);
                     });
-                    
-                    console.log('[Sync] Metadata:', metadata);
-                    if (metadata && metadata.last_sync_timestamp) {
-                        this.lastSyncTime = new Date(metadata.last_sync_timestamp).toLocaleString();
-                        console.log('[Sync] Last sync time:', this.lastSyncTime);
-                    } else {
-                        console.log('[Sync] No last_sync_timestamp found in metadata');
-                    }
-                    
-                    // Update pending count
-                    await this.updatePendingOperations();
-                    
-                    // Start periodic sync checking
-                    this.startAutoSyncCheck();
-                    
-                    // Immediately fetch runlog count (don't wait for first timer tick)
-                    await this.checkForRemoteUpdates();
-                } else {
-                    // No valid tokens found
-                    if (authData && (!authData.access_token || !authData.refresh_token)) {
-                        console.warn('[Sync] IndexedDB has incomplete auth data (missing tokens), cleaning up...');
-                        // Clean up corrupted auth data
-                        const db = await openDB();
-                        const tx = db.transaction(['sync_metadata'], 'readwrite');
-                        const store = tx.objectStore('sync_metadata');
-                        await new Promise((resolve, reject) => {
-                            const request = store.delete('google_drive_auth');
-                            request.onsuccess = () => resolve();
-                            request.onerror = () => reject(request.error);
-                        });
-                    }
-                    console.log('[Sync] No OAuth tokens found');
                 }
-            } catch (error) {
-                console.error('Failed to check sync status:', error);
-            }
-        },
-        
-        async handleOAuthCallback() {
-            // Check if we're returning from OAuth (code in URL)
-            const urlParams = new URLSearchParams(window.location.search);
-            if (!urlParams.has('code')) {
-                return; // No OAuth callback
-            }
-            
-            const code = urlParams.get('code');
-            console.log('[OAuth] Handling OAuth callback...');
-            
-            try {
-                // Initialize provider
+
                 this.cloudProvider = new GoogleDriveProvider();
-                
-                // Handle the callback (exchange code for tokens)
-                await this.cloudProvider.handleCallback(code);
-                
-                console.log('[OAuth] Successfully authenticated with Google Drive');
-                
-                // Update UI state
+                await this.cloudProvider.setAuth(authData);
+                await this.cloudProvider.ensureValidToken();
+                await this.cloudProvider.initializeAppFolder();
                 this.syncConnected = true;
-                
-                // Update pending operations count
-                await this.updatePendingOperations();
-                
-                // Start periodic sync checking
-                this.startAutoSyncCheck();
-                
-                // Perform initial sync (if SyncService is loaded)
-                if (typeof SyncService !== 'undefined') {
-                    console.log('[OAuth] Starting initial sync...');
-                    try {
-                        await this.manualSync();
-                    } catch (syncError) {
-                        console.warn('[OAuth] Initial sync failed, but connection successful:', syncError);
-                        // Don't fail the OAuth flow if sync fails
-                    }
-                } else {
-                    console.warn('[OAuth] SyncService not loaded yet, skipping initial sync');
+                this.syncNeedsReconnect = false;
+
+                const metadataTx = db.transaction(['sync_metadata'], 'readonly');
+                const metadata = await new Promise((resolve, reject) => {
+                    const request = metadataTx.objectStore('sync_metadata').get('metadata');
+                    request.onsuccess = () => resolve(request.result);
+                    request.onerror = () => reject(request.error);
+                });
+                if (metadata && metadata.last_sync_timestamp) {
+                    this.lastSyncTime = new Date(metadata.last_sync_timestamp).toLocaleString();
                 }
-                
-                // Clean URL (remove OAuth params)
-                window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
-                
-                await appLog('info', 'Connected to Google Drive via OAuth');
+                await this.updatePendingOperations();
+                this.startAutoSyncCheck();
+                await this.checkForRemoteUpdates();
             } catch (error) {
-                console.error('[OAuth] Failed to handle OAuth callback:', error);
-                alert('Failed to complete Google Drive authentication: ' + error.message);
-                
-                // Clean URL even on error
-                window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
-                
-                await appLog('error', 'OAuth callback failed', { error: error.message });
+                if (error.message && error.message.includes('REAUTH_REQUIRED')) {
+                    this.syncConnected = false;
+                    this.syncNeedsReconnect = true;
+                    this.cloudProvider = null;
+                    console.warn('[Sync] Google Drive access expired; reconnect to resume sync.');
+                } else {
+                    console.error('Failed to check sync status:', error);
+                    this.syncStatusMessage = 'Could not restore Google Drive connection: ' + error.message;
+                }
             }
         }
     };

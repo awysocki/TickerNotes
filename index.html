@@ -87,6 +87,11 @@
                         <i class="bi bi-journal-text"></i> TickerNotes
                     </a>
                     <div class="d-flex gap-2">
+                        <button
+                            x-show="syncNeedsReconnect"
+                            class="btn btn-warning btn-sm"
+                            @click="await navigateTo('settings'); settingsTab = 'sync'"
+                        >Reconnect Drive</button>
                         <!-- Sync Button (only show when there are pending changes) -->
                         <button 
                             x-show="syncConnected && pendingOperations > 0" 
@@ -1078,6 +1083,9 @@
                             <div class="mb-4">
                                 <label class="form-label fw-bold">Google Drive</label>
                                 <div x-show="!syncConnected">
+                                    <div x-show="syncNeedsReconnect" class="alert alert-warning">
+                                        Google Drive access expired. Reconnect using the same Google account to resume syncing. Your local data is safe.
+                                    </div>
                                     <button 
                                         type="button" 
                                         class="btn btn-primary"
@@ -1085,7 +1093,7 @@
                                     >
                                         <i class="bi bi-google"></i> Connect Google Drive
                                     </button>
-                                    <div class="form-text">Connect to Google Drive to sync your portfolio across devices. Your data is stored in your private app data folder.</div>
+                                    <div class="form-text">Connect to Google Drive to sync your portfolio across devices. Your data is stored in your private app data folder. Google access expires periodically, so you will need to reconnect to continue syncing.</div>
                                 </div>
                                 <div x-show="syncConnected">
                                     <div class="alert alert-success mb-3">
@@ -2501,6 +2509,7 @@
     
     <!-- App Version -->
     <script src="/version.js"></script>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
     
     <!-- Database and Operations (must load before spa.js) -->
     <script src="/assets/js/db.js"></script>
